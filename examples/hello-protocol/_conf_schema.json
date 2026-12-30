@@ -1,0 +1,24 @@
+{
+  "GREETING": {
+    "description": "问候语前缀",
+    "type": "string",
+    "group": "STRATEGY // 业务与扫描策略",
+    "default": "你好，示例协议终端已在线",
+    "hint": "执行 run 时输出与推送的正文前缀。"
+  },
+  "PUSH_NTFY": {
+    "description": "执行后推送通知",
+    "type": "bool",
+    "group": "NOTIFY // 推送策略",
+    "default": false,
+    "hint": "开启：非演练模式会自动推卡至已配置的通知话题。\n关闭：仅在运行记录与终端输出。"
+  },
+  "PRIORITY": {
+    "description": "常规通知级别",
+    "type": "select",
+    "group": "NOTIFY // 推送策略",
+    "default": 3,
+    "options": [1, 2, 3, 4, 5],
+    "labels": ["1 最低", "2 较低", "3 默认", "4 较高", "5 紧急"]
+  }
+}

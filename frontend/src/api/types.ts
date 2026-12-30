@@ -1,0 +1,114 @@
+export interface UserInfo {
+  id: number;
+  username: string;
+  is_admin: boolean;
+}
+
+export interface AuthMeResponse {
+  user: UserInfo;
+}
+
+export interface PluginAction {
+  id: string;
+  label: string;
+  description?: string;
+  primary?: boolean;
+  arg_hint?: string;
+}
+
+export interface RunningTaskInfo {
+  action: string;
+  trigger: string;
+  started_at: string;
+  elapsed_sec: number;
+}
+
+export interface SchemaFieldSpec {
+  type?: 'string' | 'int' | 'bool' | 'select' | 'password' | string;
+  description?: string;
+  hint?: string;
+  group?: string;
+  optional?: boolean;
+  default?: unknown;
+  options?: (string | number)[];
+  labels?: string[];
+  min?: number;
+  max?: number;
+}
+
+export interface LastRunSummary {
+  at?: string;
+  action?: string;
+  ok?: boolean;
+  summary?: string;
+}
+
+export interface PluginInfo {
+  id: string;
+  name: string;
+  version: string;
+  description: string;
+  command_prefix: string;
+  enabled: boolean;
+  running?: boolean;
+  running_task?: RunningTaskInfo | null;
+  builtin?: boolean;
+  load_error?: string;
+  cron: string;
+  cron_enabled: boolean;
+  cron_valid?: boolean;
+  next_run?: string;
+  notify_topic?: string;
+  notify_topic_enabled?: boolean;
+  effective_topic?: string;
+  global_topic?: string;
+  unified_notify?: boolean;
+  topic_mode?: 'default' | 'custom' | 'unified' | string;
+  actions: PluginAction[];
+  schema?: Record<string, SchemaFieldSpec>;
+  config: Record<string, unknown>;
+  last_run?: LastRunSummary;
+}
+
+export interface RunRecord {
+  id?: string | number;
+  started_at: string;
+  plugin_id: string;
+  plugin_name?: string;
+  action: string;
+  args?: string[];
+  dry?: boolean;
+  ok: boolean;
+  trigger: string;
+  summary: string;
+  output?: string;
+  duration_ms?: number;
+}
+
+export interface NtfySettings {
+  base: string;
+  host: string;
+  token: string;
+  notify_topic: string;
+  unified_notify: boolean;
+  cmd_enabled: boolean;
+  cmd_topic: string;
+  cmd_secret: string;
+  cron_fail_alert?: boolean;
+}
+
+export interface HubSettings {
+  ntfy: NtfySettings;
+  ui: {
+    console_push_ntfy?: boolean;
+  };
+}
+
+export interface ListenerStatus {
+  state: 'connected' | 'connecting' | 'reconnecting' | 'disabled' | 'error' | string;
+  cmd_topic?: string;
+  endpoint?: string;
+  last_command?: string;
+  last_event_at?: string;
+  last_error?: string;
+}

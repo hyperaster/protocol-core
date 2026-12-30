@@ -1,0 +1,26 @@
+{
+  "id": "hello-protocol",
+  "name": "示例协议终端",
+  "version": "1.0.0",
+  "author": "Protocol Hub",
+  "description": "最小自定义插件模板，演示表单配置、带参指令与 ntfy 卡片推送。",
+  "category": "automation",
+  "command_prefix": "/hello",
+  "command_aliases": ["hi"],
+  "default_cron": "0 9 * * *",
+  "enabled_by_default": true,
+  "actions": [
+    {
+      "id": "run",
+      "label": "立即执行",
+      "description": "按配置发送问候或打印当前时间",
+      "primary": true
+    },
+    {
+      "id": "echo",
+      "label": "回显文本",
+      "description": "演示带参数的指令动作",
+      "arg_hint": "<文本>"
+    }
+  ]
+}

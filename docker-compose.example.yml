@@ -1,0 +1,12 @@
+services:
+  protocol-hub:
+    image: hyperastra/protocol-core:latest
+    container_name: protocol-hub
+    user: 1000:1000
+    restart: unless-stopped
+    ports:
+      - 8090:8090
+    environment:
+      - TZ=Asia/Shanghai
+    volumes:
+      - ./data:/data

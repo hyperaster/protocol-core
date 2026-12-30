@@ -1,0 +1,136 @@
+name: Build and Push Protocol Hub
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - 'README.md'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Optional release tag (e.g. v0.5.3)
+        required: false
+        default: v0.5.3
+
+concurrency:
+  group: protocol-hub-docker-build
+  cancel-in-progress: false
+
+jobs:
+  build-and-push:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Typecheck & build React + TS + Tailwind frontend
+        working-directory: frontend
+        run: |
+          npm ci --no-audit --no-fund
+          npm run build
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build local image for smoke test
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: protocol-hub:smoke
+
+      - name: Smoke test container (Auth Setup + Pure Framework 0-Plugins + Zip Upload + Vite SPA)
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/phub-smoke && chmod 777 /tmp/phub-smoke
+          docker run -d --name phub-smoke -u 1000:1000 -p 18090:8090 -v /tmp/phub-smoke:/data protocol-hub:smoke
+          trap 'docker logs phub-smoke || true; docker rm -f phub-smoke || true; rm -f /tmp/hello-protocol.zip' EXIT
+          for i in $(seq 1 15); do
+            curl -fsS http://127.0.0.1:18090/api/health && break
+            sleep 1
+          done
+          echo ""
+          (cd examples && zip -qr /tmp/hello-protocol.zip hello-protocol)
+          python3 - <<'PY'
+          import json, re, urllib.error, urllib.request
+          base = 'http://127.0.0.1:18090'
+          def req(m, p, body=None, tok=None, raw_bytes=None, ctype='application/json'):
+              hdrs = {}
+              if tok: hdrs['Authorization'] = f'Bearer {tok}'
+              data = raw_bytes
+              if body is not None:
+                  data = json.dumps(body).encode('utf-8')
+              if data is not None:
+                  hdrs['Content-Type'] = ctype
+              r = urllib.request.Request(base + p, data=data, headers=hdrs, method=m)
+              try:
+                  with urllib.request.urlopen(r, timeout=15) as resp:
+                      return resp.status, resp.read()
+              except urllib.error.HTTPError as e:
+                  return e.code, e.read()
+
+          # 1. Verify Vite SPA assets
+          st, raw = req('GET', '/')
+          html = raw.decode('utf-8')
+          assert st == 200 and 'PROTOCOL HUB' in html
+          assets = re.findall(r'(?:src|href)="(/assets/[^"]+)"', html)
+          assert len(assets) >= 2, f'Missing Vite assets: {html}'
+          for a in assets + ['/assets/prts-mask.png']:
+              st, b = req('GET', a)
+              assert st == 200 and len(b) > 100, f'Asset {a} failed'
+
+          # 2. Verify first-boot auth gate + setup
+          st, raw = req('GET', '/api/plugins')
+          assert st == 401 and json.loads(raw)['setup_required'] is True
+          st, raw = req('POST', '/api/auth/setup', {'username': 'operator', 'password': 'strongpassword123'})
+          assert st == 200, f'Setup failed: {st} {raw}'
+          tok = json.loads(raw)['token']
+          st, _ = req('POST', '/api/auth/setup', {'username': 'dup', 'password': 'strongpassword123'})
+          assert st == 403
+
+          # 3. Verify pure framework image ships with ZERO plugins
+          st, raw = req('GET', '/api/plugins', tok=tok)
+          assert st == 200 and json.loads(raw)['plugins'] == [], f'Expected 0 built-in plugins: {raw}'
+
+          # 4. Upload external hello-protocol.zip -> run /hello -> uninstall -> back to 0 plugins
+          zbytes = open('/tmp/hello-protocol.zip', 'rb').read()
+          st, raw = req('POST', '/api/plugins/upload?overwrite=1', tok=tok, raw_bytes=zbytes, ctype='application/zip')
+          assert st == 200 and 'hello-protocol' in raw.decode('utf-8'), f'Upload failed: {st} {raw}'
+          st, raw = req('POST', '/api/command', {'command': '/hello echo smoke_ok'}, tok=tok)
+          assert st == 200 and 'ECHO => smoke_ok' in raw.decode('utf-8')
+          st, raw = req('DELETE', '/api/runs', tok=tok)
+          assert st == 200 and json.loads(raw).get('ok') is True
+          st, raw = req('GET', '/api/runs', tok=tok)
+          assert st == 200 and json.loads(raw).get('runs') == []
+          st, raw = req('DELETE', '/api/plugins/hello-protocol', tok=tok)
+          assert st == 200 and json.loads(raw).get('removed') is True
+          print('[OK] Pure framework + Auth + Zip Upload + Vite SPA smoke test passed!')
+          PY
+
+      - name: Login to Docker Hub
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Build and push multi-arch image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ${{ secrets.DOCKERHUB_USERNAME }}/protocol-core:latest
+            ${{ secrets.DOCKERHUB_USERNAME }}/protocol-core:${{ inputs.tag || 'v0.5.3' }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
