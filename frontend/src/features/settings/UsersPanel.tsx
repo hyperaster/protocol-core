@@ -266,7 +266,7 @@ export function UsersPanel({ currentUser, onCurrentUserUpdated }: UsersPanelProp
                   void loadUsers();
                 }}
               >
-                重新加载
+                ↻ 重试
               </Button>
             </div>
           ) : users.length === 0 ? (

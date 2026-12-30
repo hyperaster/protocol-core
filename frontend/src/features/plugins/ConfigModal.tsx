@@ -347,7 +347,7 @@ export function ConfigModal({ plugin, settings, onClose, onSaved, onDirtyChange 
       size="lg"
       dismissOnBackdrop={false}
       kicker="MODULE CONFIGURATION"
-      title={plugin ? `${plugin.name} // 参数配置` : '插件配置'}
+      title={plugin ? `CONFIG // ${plugin.name}` : 'CONFIG // 插件配置'}
       sub={plugin ? `ID: ${plugin.id} · COMMAND: ${plugin.command_prefix}` : undefined}
       headRight={
         <div className="inline-flex border border-[var(--border-strong)] bg-[var(--surface-2)]">
@@ -542,12 +542,13 @@ export function ConfigModal({ plugin, settings, onClose, onSaved, onDirtyChange 
           <div className="flex items-center gap-3 flex-wrap">
             <Switch checked={cronEnabled} onCheckedChange={setCronEnabled} />
             <span className="text-[13px] font-extrabold text-[var(--text)]">启用定时排程</span>
-            <input
-              type="text"
-              value={cronExpr}
-              onChange={e => setCronExpr(e.target.value)}
-              className="w-[170px] h-[36px] px-3 border border-[var(--border-strong)] bg-[var(--surface)] text-[var(--text)] ef-mono text-[13px] font-bold outline-none focus:border-[var(--accent-ui)]"
-            />
+            <div className="w-[170px]">
+              <Field
+                value={cronExpr}
+                onChange={e => setCronExpr(e.target.value)}
+                className="ef-mono font-bold"
+              />
+            </div>
             <span
               className="ef-mono text-[12px] font-bold"
               style={{ color: cronPreview.ok ? 'var(--ok)' : 'var(--danger)' }}
@@ -583,13 +584,14 @@ export function ConfigModal({ plugin, settings, onClose, onSaved, onDirtyChange 
           <div className="flex items-center gap-3 flex-wrap">
             <Switch checked={topicEnabled} onCheckedChange={setTopicEnabled} />
             <span className="text-[13px] font-extrabold text-[var(--text)]">独立推送话题</span>
-            <input
-              type="text"
-              value={topicName}
-              disabled={!topicEnabled}
-              onChange={e => setTopicName(e.target.value)}
-              className="w-[240px] max-w-full h-[36px] px-3 border border-[var(--border-strong)] bg-[var(--surface)] text-[var(--text)] ef-mono text-[13px] font-bold outline-none focus:border-[var(--accent-ui)] disabled:opacity-50 disabled:cursor-not-allowed"
-            />
+            <div className="w-[240px] max-w-full">
+              <Field
+                value={topicName}
+                disabled={!topicEnabled}
+                onChange={e => setTopicName(e.target.value)}
+                className="ef-mono font-bold"
+              />
+            </div>
             <span className="text-[12px] font-bold" style={{ color: topicPreview.color }}>
               {topicPreview.text}
             </span>

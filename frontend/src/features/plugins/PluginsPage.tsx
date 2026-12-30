@@ -132,7 +132,7 @@ export function PluginsPage({
           <>
             {hasHealthCapable && (
               <Button variant="outline" disabled={checkingAll} onClick={() => void handleHealthAllClick()}>
-                {checkingAll ? '体检中...' : '▶ 全部体检'}
+                {checkingAll ? '检测中...' : '▶ 全部检测'}
               </Button>
             )}
             <Button variant="outline" onClick={onReloadPlugins}>

@@ -140,7 +140,7 @@ export function ConsolePage({ active, canExecute, plugins, listener, onCommandDo
       if (health) {
         out.push({
           cmd: `${prefix} health`,
-          desc: `${p.name} · 健康体检`,
+          desc: `${p.name} · 健康检测`,
         });
       }
       out.push({
@@ -455,7 +455,7 @@ export function ConsolePage({ active, canExecute, plugins, listener, onCommandDo
               className="flex-1 min-w-0 h-[36px] px-3 border border-[var(--border-strong)] bg-[var(--surface)] text-[var(--text)] ef-mono text-[13px] outline-none focus:border-[var(--accent-ui)] disabled:opacity-50 disabled:cursor-not-allowed"
             />
             <Button variant="accent" size="sm" type="submit" disabled={running || !canExecute}>
-              {running ? '执行中...' : '执行 EXEC'}
+              {running ? '执行中...' : '▶ 执行'}
             </Button>
           </form>
         </Panel>

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { protocolApi } from '../../api/client';
 import type { PluginInfo } from '../../api/types';
-import { Button, Dropdown, Modal, Switch, useToast } from '../../components/endfield';
+import { Button, Dropdown, Field, Modal, Switch, useToast } from '../../components/endfield';
 import { copyToClipboard } from '../../utils/clipboard';
 
 interface ActionModalProps {
@@ -25,7 +25,7 @@ export function ActionModal({
   const [output, setOutput] = useState('选择上方指令立即执行...');
   const [running, setRunning] = useState(false);
   const runningRef = useRef(false);
-  const argInputRef = useRef<HTMLInputElement>(null);
+  const argBoxRef = useRef<HTMLDivElement>(null);
   const reqSeqRef = useRef(0);
   const abortRef = useRef<AbortController | null>(null);
 
@@ -100,7 +100,7 @@ export function ActionModal({
     const target = list.find(a => a.id === targetId);
     if (matchedInitial && target) {
       if (target.arg_hint) {
-        focusTimer = window.setTimeout(() => argInputRef.current?.focus(), 60);
+        focusTimer = window.setTimeout(() => argBoxRef.current?.querySelector('input')?.focus(), 60);
       } else {
         void triggerAction(plugin, target.id, [], false);
       }
@@ -135,7 +135,7 @@ export function ActionModal({
       onClose={handleClose}
       size="md"
       kicker="TACTICAL DISPATCH"
-      title={plugin ? `${plugin.name} // 快捷操作` : '快捷操作'}
+      title={plugin ? `ACTIONS // ${plugin.name}` : 'ACTIONS // 快捷操作'}
       sub={plugin ? `COMMAND PREFIX: ${plugin.command_prefix}（支持手机 NTFY 远程触发）` : undefined}
       headRight={
         <div className="inline-flex items-center gap-2 text-[12px] font-bold text-[var(--text-2)] whitespace-nowrap">
@@ -181,20 +181,19 @@ export function ActionModal({
             {currentAct.label} · 参数
           </label>
           <div className="flex gap-2">
-            <input
-              ref={argInputRef}
-              type="text"
-              value={argText}
-              disabled={running}
-              onChange={e => setArgText(e.target.value)}
-              onKeyDown={e => {
-                if (e.key === 'Enter') {
-                  e.preventDefault();
-                  runCurrent();
-                }
-              }}
-              className="flex-1 min-w-0 h-[36px] px-3 border border-[var(--border-strong)] bg-[var(--surface-2)] text-[var(--text)] text-[13px] outline-none focus:border-[var(--accent-ui)]"
-            />
+            <div ref={argBoxRef} className="flex-1 min-w-0">
+              <Field
+                value={argText}
+                disabled={running}
+                onChange={e => setArgText(e.target.value)}
+                onKeyDown={e => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    runCurrent();
+                  }
+                }}
+              />
+            </div>
             <Button variant="accent" disabled={running} onClick={runCurrent}>
               执行
             </Button>

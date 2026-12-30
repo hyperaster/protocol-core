@@ -287,7 +287,7 @@ export function RunsPage({
             {hasMore && (
               <div className="p-3 text-center border-t border-[var(--border)] bg-[var(--surface-2)]">
                 <Button variant="outline" size="sm" disabled={loadingMore} onClick={onLoadMore}>
-                  {loadingMore ? '加载中...' : `加载更多（已显示 ${runs.length} / ${total}）`}
+                  {loadingMore ? '加载中...' : `加载更多 (${runs.length} / ${total})`}
                 </Button>
               </div>
             )}

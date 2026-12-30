@@ -438,20 +438,20 @@ function ProtocolHubWorkspace({
         toast('HEALTH // 当前没有声明健康检查动作的启用插件');
       } else {
         toast(
-          `HEALTH // 体检完成：${res.passed} 正常 / ${res.failed} 异常（共 ${res.total} 个）`,
+          `HEALTH // 检测完成：${res.passed} 正常 / ${res.failed} 异常（共 ${res.total} 个）`,
           3600,
         );
       }
       await refreshPluginsAfterMutation();
     } catch (e) {
-      toast(`批量体检失败：${e instanceof Error ? e.message : String(e)}`);
+      toast(`批量检测失败：${e instanceof Error ? e.message : String(e)}`);
     }
   };
 
   const handleUninstall = async (p: PluginInfo) => {
     const ok = await confirm({
       title: `卸载插件「${p.name}」`,
-      message: `将删除数据卷目录 /data/plugins/${p.id}，该插件的参数配置与运行状态将一并清除，操作不可恢复。`,
+      message: '将删除该插件的数据目录、参数配置与运行状态，操作不可恢复。',
       confirmLabel: '确认卸载',
       danger: true,
     });
@@ -468,7 +468,7 @@ function ProtocolHubWorkspace({
   return (
     <AppShell
       brandTitle="PROTOCOL HUB"
-      brandVersion="V0.5.4"
+      brandVersion="V0.5.5"
       brandSub="ENDFIELD // TACTICAL AUTOMATION TERMINAL"
       navItems={visibleNavItems}
       activeTab={activeTab}
@@ -590,10 +590,11 @@ function ProtocolHubWorkspace({
         onClose={() => setLogRun(null)}
         size="md"
         kicker="LOG INSPECTOR"
-        title={
+        title="TELEMETRY // 运行日志详情"
+        sub={
           logRun
             ? `${logRun.plugin_name || logRun.plugin_id} · ${(logRun.action || '').toUpperCase()} (${logRun.started_at})`
-            : '执行详情'
+            : undefined
         }
         footer={
           logRun ? (

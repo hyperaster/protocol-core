@@ -154,8 +154,8 @@ export function UploadModal({ open, onClose, onUploaded }: UploadModalProps) {
       open={open}
       onClose={handleClose}
       size="md"
-      kicker="UPLOAD // 插件部署"
-      title="上传并热安装插件包"
+      kicker="PLUGIN DEPLOYMENT"
+      title="UPLOAD // 上传插件包"
       sub="支持 .ZIP 压缩包（上限 20 MB），上传后自动校验结构并立即热装载。"
       footer={
         <>
@@ -164,7 +164,7 @@ export function UploadModal({ open, onClose, onUploaded }: UploadModalProps) {
             取消
           </Button>
           <Button variant="accent" disabled={!file || uploading} onClick={handleSubmit}>
-            {uploading ? '上传与校验中...' : '开始上传并装载'}
+            {uploading ? '上传与校验中...' : '上传并安装'}
           </Button>
         </>
       }
