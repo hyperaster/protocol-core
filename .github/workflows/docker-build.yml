@@ -8,9 +8,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: Optional release tag (e.g. v0.5.3)
+        description: Optional release tag (e.g. v0.5.4)
         required: false
-        default: v0.5.3
+        default: v0.5.4
 
 concurrency:
   group: protocol-hub-docker-build
@@ -131,6 +131,6 @@ jobs:
           push: true
           tags: |
             ${{ secrets.DOCKERHUB_USERNAME }}/protocol-core:latest
-            ${{ secrets.DOCKERHUB_USERNAME }}/protocol-core:${{ inputs.tag || 'v0.5.3' }}
+            ${{ secrets.DOCKERHUB_USERNAME }}/protocol-core:${{ inputs.tag || 'v0.5.4' }}
           cache-from: type=gha
           cache-to: type=gha,mode=max

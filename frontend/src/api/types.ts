@@ -2,6 +2,7 @@ export interface UserInfo {
   id: number;
   username: string;
   is_admin: boolean;
+  created_at?: string;
 }
 
 export interface AuthMeResponse {
@@ -14,6 +15,7 @@ export interface PluginAction {
   description?: string;
   primary?: boolean;
   arg_hint?: string;
+  sensitive?: boolean;
 }
 
 export interface RunningTaskInfo {
@@ -37,9 +39,12 @@ export interface SchemaFieldSpec {
 }
 
 export interface LastRunSummary {
+  id?: string;
   at?: string;
   action?: string;
+  trigger?: string;
   ok?: boolean;
+  duration_ms?: number;
   summary?: string;
 }
 
@@ -47,8 +52,12 @@ export interface PluginInfo {
   id: string;
   name: string;
   version: string;
+  author?: string;
+  icon?: string;
+  category?: string;
   description: string;
   command_prefix: string;
+  command_aliases?: string[];
   enabled: boolean;
   running?: boolean;
   running_task?: RunningTaskInfo | null;
@@ -66,6 +75,7 @@ export interface PluginInfo {
   topic_mode?: 'default' | 'custom' | 'unified' | string;
   actions: PluginAction[];
   schema?: Record<string, SchemaFieldSpec>;
+  defaults?: Record<string, unknown>;
   config: Record<string, unknown>;
   last_run?: LastRunSummary;
 }
@@ -100,6 +110,8 @@ export interface NtfySettings {
 export interface HubSettings {
   ntfy: NtfySettings;
   ui: {
+    title?: string;
+    theme?: string;
     console_push_ntfy?: boolean;
   };
 }

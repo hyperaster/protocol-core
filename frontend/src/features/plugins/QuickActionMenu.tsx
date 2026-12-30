@@ -20,19 +20,29 @@ export function QuickActionMenu({
   onSelectAction,
 }: QuickActionMenuProps) {
   const menuRef = useRef<HTMLDivElement>(null);
-  const [pos, setPos] = useState({ left: 0, top: 0, minWidth: 260, maxHeight: MAX_MENU_HEIGHT });
+  const [pos, setPos] = useState({
+    left: 0,
+    top: 0,
+    minWidth: 260,
+    maxWidth: 420,
+    maxHeight: MAX_MENU_HEIGHT,
+  });
 
   const actionCount = plugin?.actions?.length || 0;
 
   const updatePos = useCallback(() => {
     if (!anchorEl) return;
+    const viewportW = document.documentElement.clientWidth;
+    const viewportH = document.documentElement.clientHeight;
+    const viewportMaxW = Math.max(120, viewportW - 20);
     const rect = anchorEl.getBoundingClientRect();
-    const minWidth = Math.min(Math.max(rect.width, 260), window.innerWidth - 20);
-    const estW = Math.min(menuRef.current?.offsetWidth || minWidth, window.innerWidth - 20);
+    const minWidth = Math.min(Math.max(rect.width, 260), viewportMaxW);
+    const maxWidth = Math.min(420, viewportMaxW);
+    const estW = Math.min(menuRef.current?.offsetWidth || minWidth, viewportMaxW);
     const naturalH = actionCount > 0 ? actionCount * ROW_HEIGHT + 2 : ROW_HEIGHT + 2;
     const desiredH = Math.min(naturalH, MAX_MENU_HEIGHT);
-    const left = Math.max(10, Math.min(rect.left, window.innerWidth - estW - 10));
-    const spaceBelow = window.innerHeight - rect.bottom - 10;
+    const left = Math.max(10, Math.min(rect.left, viewportW - estW - 10));
+    const spaceBelow = viewportH - rect.bottom - 10;
     const spaceAbove = rect.top - 10;
     const openUp = spaceBelow < desiredH && spaceAbove > spaceBelow;
     const available = openUp ? spaceAbove - 4 : spaceBelow;
@@ -40,11 +50,12 @@ export function QuickActionMenu({
     const renderedH = Math.min(desiredH, maxHeight);
     const top = openUp
       ? Math.max(10, rect.top - renderedH - 4)
-      : Math.min(window.innerHeight - renderedH - 10, rect.bottom + 4);
+      : Math.min(viewportH - renderedH - 10, rect.bottom + 4);
     setPos({
       left: Math.round(left),
       top: Math.round(top),
       minWidth: Math.round(minWidth),
+      maxWidth: Math.round(maxWidth),
       maxHeight: Math.round(maxHeight),
     });
   }, [anchorEl, actionCount]);
@@ -69,11 +80,14 @@ export function QuickActionMenu({
       onClose();
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        onClose();
+      }
     };
-    const lastWidth = window.innerWidth;
+    const lastWidth = document.documentElement.clientWidth;
     const onResize = () => {
-      if (window.innerWidth !== lastWidth) onClose();
+      if (document.documentElement.clientWidth !== lastWidth) onClose();
     };
     window.addEventListener('resize', onResize);
     document.addEventListener('mousedown', onDocClick);
@@ -99,8 +113,8 @@ export function QuickActionMenu({
         left: pos.left,
         top: pos.top,
         minWidth: pos.minWidth,
+        maxWidth: pos.maxWidth,
         maxHeight: pos.maxHeight,
-        maxWidth: 'min(420px, calc(100vw - 20px))',
       }}
       className="ef-anim-pop fixed z-[320] overflow-y-auto overscroll-contain bg-[var(--surface)] border border-[var(--accent-ui)] shadow-[0_12px_32px_rgba(0,0,0,0.5)] flex flex-col"
     >
@@ -121,7 +135,7 @@ export function QuickActionMenu({
             <span className="text-[12.5px] font-bold text-[var(--text)] group-hover:text-[var(--accent-tag-fg)] shrink-0">
               {act.label}
             </span>
-            <span className="ef-mono text-[11px] text-[var(--text-3)] truncate">
+            <span className="ef-mono min-w-0 text-[11px] text-[var(--text-3)] truncate">
               {cmdText}
             </span>
           </button>

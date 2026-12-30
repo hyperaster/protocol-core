@@ -12,6 +12,7 @@ interface ConsoleEntry {
 
 interface ConsolePageProps {
   active: boolean;
+  canExecute: boolean;
   plugins: PluginInfo[];
   listener: ListenerStatus | null;
   onCommandDone: () => void;
@@ -37,6 +38,8 @@ const GLOBAL_COMMANDS: GlobalCommandItem[] = [
 const MAX_ENTRIES = 200;
 const MAX_HISTORY = 50;
 const HISTORY_STORAGE_KEY = 'phub_console_history_v1';
+const SENSITIVE_ARG_RE = /(authorization|authcode|token|password|passwd|secret|cookie|api[_-]?key)/i;
+const SENSITIVE_ACTIONS = new Set(['auth', 'login', 'authorize', 'token', 'password']);
 
 function loadSavedHistory(): string[] {
   try {
@@ -55,19 +58,55 @@ function saveHistory(list: string[]): void {
   } catch {}
 }
 
-/** Client-side immediate fallback redaction for sensitive `/set` commands before server response returns */
-function clientRedactCommand(raw: string): string {
-  const text = raw.trim();
-  const m = text.match(/^(\/?set)\s+(\S+)\s+(\S+)\s+(.+)$/i);
-  if (!m) return text;
-  const [, cmdTok, target, key] = m;
-  if (/(password|passwd|secret|token|cookie|api_key|apikey)/i.test(key)) {
-    return `${cmdTok} ${target} ${key} ******`;
-  }
-  return text;
+function isAbortError(error: unknown): boolean {
+  return (
+    (error instanceof DOMException && error.name === 'AbortError') ||
+    (error instanceof Error && error.name === 'AbortError')
+  );
 }
 
-export function ConsolePage({ active, plugins, listener, onCommandDone }: ConsolePageProps) {
+/** Client-side immediate redaction so secrets never render even if the command request fails. */
+function clientRedactCommand(raw: string, plugins: PluginInfo[]): string {
+  const text = raw.trim();
+  const resolvePlugin = (token: string) => {
+    const prefix = token.replace(/^\/+/, '').toLowerCase();
+    return plugins.find(p => {
+      const pPrefix = (p.command_prefix || '').replace(/^\/+/, '').toLowerCase();
+      const aliases = (p.command_aliases || []).map(a => a.replace(/^\/+/, '').toLowerCase());
+      return pPrefix === prefix || p.id.toLowerCase() === prefix || aliases.includes(prefix);
+    });
+  };
+  const m = text.match(/^(\/?set)\s+(\S+)\s+(\S+)\s+(.+)$/i);
+  if (m) {
+    const [, cmdTok, target, key] = m;
+    const plugin = resolvePlugin(target);
+    const matchedKey = plugin?.schema
+      ? Object.keys(plugin.schema).find(k => k.toLowerCase() === key.toLowerCase())
+      : undefined;
+    const keySpec = matchedKey ? plugin?.schema?.[matchedKey] : undefined;
+    const sensitive =
+      SENSITIVE_ARG_RE.test(key) || String(keySpec?.type || '').toLowerCase() === 'password';
+    if (sensitive) return `${cmdTok} ${target} ${key} ******`;
+    return text;
+  }
+
+  const actionMatch = text.match(/^(\S+)\s+(\S+)(?:\s+([\s\S]+))?$/);
+  if (!actionMatch) return text;
+  const [, rawCmd, rawAction, tail = ''] = actionMatch;
+  const action = rawAction.replace(/^\/+/, '').toLowerCase();
+  const plugin = resolvePlugin(rawCmd);
+  const actionSpec = plugin?.actions?.find(a => a.id.toLowerCase() === action);
+  const metaText = `${actionSpec?.arg_hint || ''} ${actionSpec?.label || ''} ${actionSpec?.description || ''}`;
+  const sensitive =
+    SENSITIVE_ACTIONS.has(action) ||
+    SENSITIVE_ARG_RE.test(action) ||
+    actionSpec?.sensitive === true ||
+    SENSITIVE_ARG_RE.test(metaText);
+  if (!sensitive || !tail.trim()) return text;
+  return `${rawCmd} ${rawAction} ${tail.trim().split(/\s+/).map(() => '******').join(' ')}`;
+}
+
+export function ConsolePage({ active, canExecute, plugins, listener, onCommandDone }: ConsolePageProps) {
   const { toast } = useToast();
   const [entries, setEntries] = useState<ConsoleEntry[]>([]);
   const [input, setInput] = useState('');
@@ -77,6 +116,11 @@ export function ConsolePage({ active, plugins, listener, onCommandDone }: Consol
   const seqRef = useRef(1);
   const historyRef = useRef<string[]>(loadSavedHistory());
   const histIdxRef = useRef(-1);
+  const runningRef = useRef(false);
+  const scrollRafRef = useRef<number | null>(null);
+  const focusRafRef = useRef<number | null>(null);
+  const mountedRef = useRef(true);
+  const cmdAbortRef = useRef<AbortController | null>(null);
 
   // Dynamic plugin quick commands built from installed plugins
   const pluginCommands = useMemo(() => {
@@ -125,19 +169,45 @@ export function ConsolePage({ active, plugins, listener, onCommandDone }: Consol
   }, [active]);
 
   const scrollToBottom = useCallback(() => {
-    requestAnimationFrame(() => {
+    if (scrollRafRef.current !== null) cancelAnimationFrame(scrollRafRef.current);
+    scrollRafRef.current = requestAnimationFrame(() => {
+      scrollRafRef.current = null;
       if (logRef.current) logRef.current.scrollTop = logRef.current.scrollHeight;
     });
   }, []);
 
+  const focusInputLater = useCallback(() => {
+    if (focusRafRef.current !== null) cancelAnimationFrame(focusRafRef.current);
+    focusRafRef.current = requestAnimationFrame(() => {
+      focusRafRef.current = null;
+      inputRef.current?.focus();
+    });
+  }, []);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      cmdAbortRef.current?.abort();
+      cmdAbortRef.current = null;
+      if (scrollRafRef.current !== null) cancelAnimationFrame(scrollRafRef.current);
+      if (focusRafRef.current !== null) cancelAnimationFrame(focusRafRef.current);
+    };
+  }, []);
+
   const runCommand = useCallback(
     async (raw: string) => {
+      if (!canExecute) return;
       const cmd = raw.trim();
-      if (!cmd || running) return;
+      if (!cmd || runningRef.current) return;
+      runningRef.current = true;
       setRunning(true);
+      const ctrl = new AbortController();
+      cmdAbortRef.current?.abort();
+      cmdAbortRef.current = ctrl;
       const userId = seqRef.current++;
       const botId = seqRef.current++;
-      const initialSafe = clientRedactCommand(cmd);
+      const initialSafe = clientRedactCommand(cmd, plugins);
       histIdxRef.current = -1;
       setEntries(prev =>
         [
@@ -148,8 +218,11 @@ export function ConsolePage({ active, plugins, listener, onCommandDone }: Consol
       );
       scrollToBottom();
       try {
-        const res = await protocolApi.execCommand(cmd);
-        const safeCmd = res.redacted_command || initialSafe;
+        const res = await protocolApi.execCommand(cmd, ctrl.signal);
+        if (!mountedRef.current || ctrl.signal.aborted) return;
+        const safeCmd = initialSafe.includes('******')
+          ? initialSafe
+          : res.redacted_command || initialSafe;
         const hist = historyRef.current;
         if (hist[hist.length - 1] !== safeCmd) hist.push(safeCmd);
         if (hist.length > MAX_HISTORY) hist.shift();
@@ -165,6 +238,7 @@ export function ConsolePage({ active, plugins, listener, onCommandDone }: Consol
         );
         onCommandDone();
       } catch (e) {
+        if (!mountedRef.current || ctrl.signal.aborted || isAbortError(e)) return;
         setEntries(prev =>
           prev.map(it =>
             it.id === botId
@@ -173,11 +247,13 @@ export function ConsolePage({ active, plugins, listener, onCommandDone }: Consol
           ),
         );
       } finally {
-        setRunning(false);
+        if (cmdAbortRef.current === ctrl) cmdAbortRef.current = null;
+        runningRef.current = false;
+        if (mountedRef.current && !ctrl.signal.aborted) setRunning(false);
       }
-      scrollToBottom();
+      if (mountedRef.current && !ctrl.signal.aborted) scrollToBottom();
     },
-    [onCommandDone, running, scrollToBottom],
+    [canExecute, onCommandDone, plugins, scrollToBottom],
   );
 
   const copyText = async (text: string) => {
@@ -186,9 +262,10 @@ export function ConsolePage({ active, plugins, listener, onCommandDone }: Consol
   };
 
   const handleGlobalCmd = (item: GlobalCommandItem) => {
+    if (!canExecute) return;
     if (item.fillOnly) {
       setInput(item.cmd);
-      requestAnimationFrame(() => inputRef.current?.focus());
+      focusInputLater();
       return;
     }
     void runCommand(item.cmd);
@@ -217,7 +294,11 @@ export function ConsolePage({ active, plugins, listener, onCommandDone }: Consol
         compact
         kicker="SECTOR 03 // SLASH COMMAND CONSOLE"
         title="CONSOLE // 指令交互终端"
-        desc="支持英文斜杠指令调度，与移动端 NTFY 远程指令通道保持同步。"
+        desc={
+          canExecute
+            ? '支持英文斜杠指令调度，与移动端 NTFY 远程指令通道保持同步。'
+            : '当前账号仅具备只读权限，指令执行功能已禁用。'
+        }
       />
 
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 shrink-0">
@@ -274,12 +355,13 @@ export function ConsolePage({ active, plugins, listener, onCommandDone }: Consol
                   <button
                     key={ent.id}
                     type="button"
+                    disabled={!canExecute}
                     title="点击回填此指令"
                     onClick={() => {
                       setInput(ent.text.replace(/^>\s*/, ''));
-                      requestAnimationFrame(() => inputRef.current?.focus());
+                      focusInputLater();
                     }}
-                    className="ef-pressable ef-anim-fade ef-active-accent self-end max-w-[92%] px-3.5 py-2.5 border bg-[var(--accent-ui)] border-[var(--accent-ui)] text-[var(--accent-ui-ink)] font-bold whitespace-pre-wrap break-words ef-mono text-[12.5px] leading-relaxed text-left cursor-pointer hover:opacity-90"
+                    className="ef-pressable ef-anim-fade ef-active-accent self-end max-w-[92%] px-3.5 py-2.5 border bg-[var(--accent-ui)] border-[var(--accent-ui)] text-[var(--accent-ui-ink)] font-bold whitespace-pre-wrap break-words ef-mono text-[12.5px] leading-relaxed text-left cursor-pointer hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-80"
                   >
                     {ent.text}
                   </button>
@@ -309,7 +391,7 @@ export function ConsolePage({ active, plugins, listener, onCommandDone }: Consol
           </div>
 
           {/* Slash Command Autocomplete Suggestions */}
-          {suggestions.length > 0 && (
+          {canExecute && suggestions.length > 0 && (
             <div className="ef-anim-fade px-3 py-1.5 border-t border-[var(--border)] bg-[var(--surface)] flex flex-wrap gap-1.5 shrink-0">
               {suggestions.map(s => (
                 <button
@@ -317,7 +399,7 @@ export function ConsolePage({ active, plugins, listener, onCommandDone }: Consol
                   type="button"
                   onClick={() => {
                     setInput(s.cmd);
-                    requestAnimationFrame(() => inputRef.current?.focus());
+                    focusInputLater();
                   }}
                   className="ef-pressable ef-mono text-[11px] font-bold px-2 py-0.5 border border-[var(--border-strong)] bg-[var(--surface-2)] text-[var(--text)] hover:border-[var(--accent-ui)] hover:text-[var(--accent-tag-fg)] cursor-pointer"
                   title={s.desc}
@@ -331,7 +413,7 @@ export function ConsolePage({ active, plugins, listener, onCommandDone }: Consol
           <form
             onSubmit={e => {
               e.preventDefault();
-              if (running) return;
+              if (runningRef.current) return;
               const v = input;
               if (!v.trim()) return;
               setInput('');
@@ -344,6 +426,7 @@ export function ConsolePage({ active, plugins, listener, onCommandDone }: Consol
               ref={inputRef}
               type="text"
               value={input}
+              disabled={!canExecute}
               onChange={e => setInput(e.target.value)}
               onKeyDown={e => {
                 const hist = historyRef.current;
@@ -367,11 +450,11 @@ export function ConsolePage({ active, plugins, listener, onCommandDone }: Consol
                   }
                 }
               }}
-              placeholder="输入斜杠指令（Tab 补全，↑↓ 历史）..."
+              placeholder={canExecute ? '输入斜杠指令（Tab 补全，↑↓ 历史）...' : '当前账号仅具备只读权限'}
               autoComplete="off"
-              className="flex-1 min-w-0 h-[36px] px-3 border border-[var(--border-strong)] bg-[var(--surface)] text-[var(--text)] ef-mono text-[13px] outline-none focus:border-[var(--accent-ui)]"
+              className="flex-1 min-w-0 h-[36px] px-3 border border-[var(--border-strong)] bg-[var(--surface)] text-[var(--text)] ef-mono text-[13px] outline-none focus:border-[var(--accent-ui)] disabled:opacity-50 disabled:cursor-not-allowed"
             />
-            <Button variant="accent" size="sm" type="submit" disabled={running}>
+            <Button variant="accent" size="sm" type="submit" disabled={running || !canExecute}>
               {running ? '执行中...' : '执行 EXEC'}
             </Button>
           </form>
@@ -391,8 +474,9 @@ export function ConsolePage({ active, plugins, listener, onCommandDone }: Consol
                 <button
                   key={item.cmd}
                   type="button"
+                  disabled={!canExecute}
                   onClick={() => handleGlobalCmd(item)}
-                  className="ef-pressable flex-1 lg:flex-none basis-[145px] flex flex-col gap-0.5 px-2.5 py-2 border border-[var(--border)] bg-[var(--surface-2)] text-left cursor-pointer hover:border-[var(--accent-ui)] hover:bg-[var(--surface-3)]"
+                  className="ef-pressable flex-1 lg:flex-none basis-[145px] flex flex-col gap-0.5 px-2.5 py-2 border border-[var(--border)] bg-[var(--surface-2)] text-left cursor-pointer hover:border-[var(--accent-ui)] hover:bg-[var(--surface-3)] disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   <div className="flex items-center justify-between gap-2 w-full">
                     <b className="ef-mono text-[12px] text-[var(--text)] leading-tight">

@@ -17,6 +17,8 @@ type FilterMode = 'all' | 'enabled' | 'disabled' | 'error';
 
 interface PluginsPageProps {
   plugins: PluginInfo[];
+  loading?: boolean;
+  isAdmin: boolean;
   listener: ListenerStatus | null;
   onUploadClick: () => void;
   onReloadPlugins: () => Promise<void>;
@@ -37,6 +39,8 @@ const FILTER_OPTIONS: OptionItem<FilterMode>[] = [
 
 export function PluginsPage({
   plugins,
+  loading = false,
+  isAdmin,
   listener,
   onUploadClick,
   onReloadPlugins,
@@ -110,6 +114,7 @@ export function PluginsPage({
   }, [plugins, search, filter]);
 
   const handleOpenQuickMenu = (plugin: PluginInfo, anchor: HTMLElement) => {
+    if (!isAdmin) return;
     if (!plugin.actions || !plugin.actions.length) {
       toast('该插件暂无快捷操作');
       return;
@@ -123,7 +128,7 @@ export function PluginsPage({
         kicker="SECTOR 01 // PLUGIN ORCHESTRATION"
         title="MODULES // 协议模块中枢"
         desc="统一管理协议插件模块、可视化参数配置、定时排程与快捷任务执行。"
-        actions={
+        actions={isAdmin ? (
           <>
             {hasHealthCapable && (
               <Button variant="outline" disabled={checkingAll} onClick={() => void handleHealthAllClick()}>
@@ -137,7 +142,7 @@ export function PluginsPage({
               + 上传插件包 (.ZIP)
             </Button>
           </>
-        }
+        ) : undefined}
       />
 
       {/* 4-Column KPI Strip */}
@@ -184,14 +189,20 @@ export function PluginsPage({
       </div>
 
       {/* Plugin Cards Grid */}
-      {filteredPlugins.length === 0 ? (
+      {loading && plugins.length === 0 ? (
+        <div className="bg-[var(--surface)] border border-[var(--border)] p-9 text-center text-[var(--text-2)] text-[13.5px]">
+          正在加载插件目录...
+        </div>
+      ) : filteredPlugins.length === 0 ? (
         <div className="bg-[var(--surface)] border border-dashed border-[var(--border-strong)] p-9 text-center flex flex-col items-center gap-3">
           <div className="text-[var(--text-2)] text-[13.5px]">
             {plugins.length === 0
-              ? '当前尚未装载任何脚本插件，可上传 .ZIP 插件包立即热安装。'
+              ? isAdmin
+                ? '当前尚未装载任何脚本插件，可上传 .ZIP 插件包立即热安装。'
+                : '当前尚未装载任何脚本插件。'
               : '没有符合当前筛选条件的脚本插件。'}
           </div>
-          {plugins.length === 0 ? (
+          {plugins.length === 0 && isAdmin ? (
             <Button variant="accent" size="sm" onClick={onUploadClick}>
               + 上传插件包 (.ZIP)
             </Button>
@@ -204,6 +215,7 @@ export function PluginsPage({
               key={p.id}
               plugin={p}
               index={idx}
+              canManage={isAdmin}
               onToggle={onTogglePlugin}
               onOpenConfig={onOpenConfig}
               onOpenQuickMenu={handleOpenQuickMenu}

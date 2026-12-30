@@ -1,4 +1,4 @@
-import { Component, type ReactNode, useCallback, useEffect, useRef, useState } from 'react';
+import { Component, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { protocolApi, setOnAuthRequired } from './api/client';
 import type {
   AuthMeResponse,
@@ -25,6 +25,13 @@ import { copyToClipboard } from './utils/clipboard';
 type TabId = 'plugins' | 'runs' | 'console' | 'settings';
 
 const VALID_TABS: readonly TabId[] = ['plugins', 'runs', 'console', 'settings'];
+
+function isAbortError(error: unknown): boolean {
+  return (
+    (error instanceof DOMException && error.name === 'AbortError') ||
+    (error instanceof Error && error.name === 'AbortError')
+  );
+}
 
 function readInitialTab(): TabId {
   try {
@@ -65,7 +72,15 @@ function ProtocolHubWorkspace({
   const { toast } = useToast();
   const { confirm } = useDialog();
 
-  const [activeTab, setActiveTab] = useState<TabId>(readInitialTab);
+  const [activeTab, setActiveTab] = useState<TabId>(() => {
+    const initial = readInitialTab();
+    return initial === 'settings' && !user.is_admin ? 'plugins' : initial;
+  });
+  const visibleNavItems = useMemo(
+    () => (user.is_admin ? NAV_ITEMS : NAV_ITEMS.filter(item => item.id !== 'settings')),
+    [user.is_admin],
+  );
+  const prevActiveTabRef = useRef<TabId | null>(null);
   const [settingsDirty, setSettingsDirty] = useState(false);
   const [configDirty, setConfigDirty] = useState(false);
   const settingsDirtyRef = useRef(false);
@@ -73,6 +88,7 @@ function ProtocolHubWorkspace({
   settingsDirtyRef.current = settingsDirty;
   configDirtyRef.current = configDirty;
   const [plugins, setPlugins] = useState<PluginInfo[]>([]);
+  const [pluginsLoading, setPluginsLoading] = useState(true);
   const [runs, setRuns] = useState<RunRecord[]>([]);
   const [runsTotal, setRunsTotal] = useState(0);
   const [runsOkTotal, setRunsOkTotal] = useState(0);
@@ -87,6 +103,7 @@ function ProtocolHubWorkspace({
     q: '',
   });
   const runsReqSeq = useRef(0);
+  const runsAbortRef = useRef<AbortController | null>(null);
   const pluginsReqSeq = useRef(0);
   const [settings, setSettings] = useState<HubSettings | null>(null);
   const [listener, setListener] = useState<ListenerStatus | null>(null);
@@ -97,16 +114,16 @@ function ProtocolHubWorkspace({
   const [logRun, setLogRun] = useState<RunRecord | null>(null);
   const [uploadOpen, setUploadOpen] = useState(false);
 
-  const loadPlugins = useCallback(async () => {
+  const loadPlugins = useCallback(async (signal?: AbortSignal) => {
     const seq = ++pluginsReqSeq.current;
-    const data = await protocolApi.listPlugins();
+    const data = await protocolApi.listPlugins(signal);
     if (seq !== pluginsReqSeq.current) return;
     setPlugins(data.plugins || []);
   }, []);
 
-  const loadSettings = useCallback(async () => {
+  const loadSettings = useCallback(async (signal?: AbortSignal) => {
     const seq = ++settingsReqSeq.current;
-    const data = await protocolApi.getSettings();
+    const data = await protocolApi.getSettings(signal);
     if (seq !== settingsReqSeq.current) return;
     setListener(data.listener);
     if (!settingsDirtyRef.current) setSettings(data.settings);
@@ -115,6 +132,9 @@ function ProtocolHubWorkspace({
   const loadRuns = useCallback(
     async (filters: RunsFilterState, offset = 0, append = false) => {
       const seq = ++runsReqSeq.current;
+      runsAbortRef.current?.abort();
+      const ctrl = new AbortController();
+      runsAbortRef.current = ctrl;
       if (append) {
         setRunsLoadingMore(true);
       } else {
@@ -129,8 +149,9 @@ function ProtocolHubWorkspace({
           q: filters.q,
           limit: 50,
           offset,
+          signal: ctrl.signal,
         });
-        if (seq !== runsReqSeq.current) return;
+        if (seq !== runsReqSeq.current || ctrl.signal.aborted) return;
         const rows = data.runs || [];
         setRuns(prev => (append ? [...prev, ...rows] : rows));
         setRunsTotal(typeof data.total === 'number' ? data.total : rows.length);
@@ -138,44 +159,92 @@ function ProtocolHubWorkspace({
         setRunsFailTotal(typeof data.fail_total === 'number' ? data.fail_total : rows.filter(r => !r.ok).length);
         setRunsHasMore(Boolean(data.has_more));
       } catch (e) {
-        if (seq === runsReqSeq.current && !String(e).includes('登录')) {
+        if (
+          !ctrl.signal.aborted &&
+          seq === runsReqSeq.current &&
+          !isAbortError(e) &&
+          !String(e).includes('登录')
+        ) {
           toast(e instanceof Error ? e.message : String(e));
         }
       } finally {
-        if (seq === runsReqSeq.current) {
+        if (!ctrl.signal.aborted && seq === runsReqSeq.current) {
           setRunsLoading(false);
           setRunsLoadingMore(false);
         }
+        if (runsAbortRef.current === ctrl) runsAbortRef.current = null;
       }
     },
     [toast],
   );
 
   useEffect(() => {
-    Promise.all([loadPlugins(), loadSettings()]).catch(e => {
-      if (!String(e).includes('登录')) toast(e instanceof Error ? e.message : String(e));
-    });
+    return () => {
+      runsAbortRef.current?.abort();
+      pluginsReqSeq.current += 1;
+      settingsReqSeq.current += 1;
+    };
+  }, []);
+
+  useEffect(() => {
+    const ctrl = new AbortController();
+    let ntfyBusy = false;
+    const initialLoads: Promise<unknown>[] = [loadPlugins(ctrl.signal)];
+    if (user.is_admin) initialLoads.push(loadSettings(ctrl.signal));
+    Promise.all(initialLoads)
+      .catch(e => {
+        if (
+          !ctrl.signal.aborted &&
+          !isAbortError(e) &&
+          !String(e).includes('登录')
+        ) {
+          toast(e instanceof Error ? e.message : String(e));
+        }
+      })
+      .finally(() => {
+        if (!ctrl.signal.aborted) setPluginsLoading(false);
+      });
     const id = window.setInterval(() => {
+      if (document.visibilityState !== 'visible' || ntfyBusy) return;
+      ntfyBusy = true;
       protocolApi
-        .ntfyStatus()
-        .then(d => setListener(d.listener))
-        .catch(() => {});
+        .ntfyStatus(ctrl.signal)
+        .then(d => {
+          if (!ctrl.signal.aborted) setListener(d.listener);
+        })
+        .catch(() => {})
+        .finally(() => {
+          ntfyBusy = false;
+        });
     }, 15000);
-    return () => window.clearInterval(id);
-  }, [loadPlugins, loadSettings, toast]);
+    return () => {
+      prevActiveTabRef.current = null;
+      ctrl.abort();
+      window.clearInterval(id);
+    };
+  }, [loadPlugins, loadSettings, toast, user.is_admin]);
 
   useEffect(() => {
     if (activeTab !== 'runs') return;
-    const delay = runFilters.q ? 220 : 0;
+    const delay = runFilters.q ? 200 : 0;
     const timer = window.setTimeout(() => {
       void loadRuns(runFilters, 0, false);
     }, delay);
-    return () => window.clearTimeout(timer);
+    return () => {
+      window.clearTimeout(timer);
+      runsAbortRef.current?.abort();
+    };
   }, [activeTab, runFilters, loadRuns]);
 
   useEffect(() => {
-    if (activeTab === 'settings') void loadSettings().catch(() => {});
-  }, [activeTab, loadSettings]);
+    if (user.is_admin && activeTab === 'settings' && prevActiveTabRef.current !== null) {
+      void loadSettings().catch(() => {});
+    }
+  }, [activeTab, loadSettings, user.is_admin]);
+
+  useEffect(() => {
+    if (!user.is_admin && activeTab === 'settings') setActiveTab('plugins');
+  }, [activeTab, user.is_admin]);
 
   // Browser tab title follows the active sector
   useEffect(() => {
@@ -185,22 +254,33 @@ function ProtocolHubWorkspace({
 
   // Refresh plugin status immediately whenever entering the plugins tab
   useEffect(() => {
-    if (activeTab !== 'plugins') return;
+    if (activeTab !== 'plugins' || prevActiveTabRef.current === null) return;
     void loadPlugins().catch(() => {});
   }, [activeTab, loadPlugins]);
 
+  useEffect(() => {
+    prevActiveTabRef.current = activeTab;
+  }, [activeTab]);
+
   // Keep plugin status fresh while a scheduled/remote run is in flight or the page sits open
+  const anyPluginRunning = plugins.some(p => p.running);
   useEffect(() => {
     if (activeTab !== 'plugins') return;
-    const anyRunning = plugins.some(p => p.running);
-    const id = window.setInterval(
-      () => {
-        if (document.visibilityState === 'visible') void loadPlugins().catch(() => {});
-      },
-      anyRunning ? 3000 : 20000,
-    );
-    return () => window.clearInterval(id);
-  }, [activeTab, plugins, loadPlugins]);
+    let ctrl: AbortController | null = null;
+    const id = window.setInterval(() => {
+      if (document.visibilityState !== 'visible' || ctrl) return;
+      ctrl = new AbortController();
+      void loadPlugins(ctrl.signal)
+        .catch(() => {})
+        .finally(() => {
+          ctrl = null;
+        });
+    }, anyPluginRunning ? 3000 : 20000);
+    return () => {
+      window.clearInterval(id);
+      ctrl?.abort();
+    };
+  }, [activeTab, anyPluginRunning, loadPlugins]);
 
   const anyModalOpen = Boolean(configPlugin || actionState || logRun || uploadOpen);
   useScrollLock(anyModalOpen);
@@ -283,8 +363,9 @@ function ProtocolHubWorkspace({
 
   const handleExternalHashChange = useCallback((hash: string) => {
     const seg = hash.replace(/^#\/?/, '').split('/')[0] as TabId;
-    setActiveTab(VALID_TABS.includes(seg) ? seg : 'plugins');
-  }, []);
+    const next = VALID_TABS.includes(seg) ? seg : 'plugins';
+    setActiveTab(next === 'settings' && !user.is_admin ? 'plugins' : next);
+  }, [user.is_admin]);
 
   useNavHistory(
     [
@@ -302,6 +383,7 @@ function ProtocolHubWorkspace({
     async (nextId: string) => {
       const target = nextId as TabId;
       if (target === activeTab) return;
+      if (target === 'settings' && !user.is_admin) return;
       if (activeTab === 'settings' && settingsDirty) {
         const leave = await confirm({
           title: '放弃未保存的系统设置？',
@@ -316,14 +398,24 @@ function ProtocolHubWorkspace({
       setActiveTab(target);
       window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
     },
-    [activeTab, settingsDirty, confirm],
+    [activeTab, settingsDirty, confirm, user.is_admin],
   );
+
+  const refreshPluginsAfterMutation = useCallback(async () => {
+    try {
+      await loadPlugins();
+    } catch (e) {
+      if (!isAbortError(e)) {
+        toast(`插件列表刷新失败：${e instanceof Error ? e.message : String(e)}`);
+      }
+    }
+  }, [loadPlugins, toast]);
 
   const handleTogglePlugin = async (p: PluginInfo, enabled: boolean) => {
     try {
       await protocolApi.updatePlugin(p.id, { enabled });
       toast(enabled ? 'MODULE ONLINE // 已启用' : 'MODULE STANDBY // 已停用');
-      await loadPlugins();
+      await refreshPluginsAfterMutation();
     } catch (e) {
       toast(e instanceof Error ? e.message : String(e));
     }
@@ -332,8 +424,8 @@ function ProtocolHubWorkspace({
   const handleReloadPlugins = async () => {
     try {
       await protocolApi.reloadPlugins();
-      await loadPlugins();
       toast('MODULES RELOADED // 插件目录已重载');
+      await refreshPluginsAfterMutation();
     } catch (e) {
       toast(e instanceof Error ? e.message : String(e));
     }
@@ -342,7 +434,6 @@ function ProtocolHubWorkspace({
   const handleHealthCheckAll = async () => {
     try {
       const res = await protocolApi.healthCheckAll();
-      await loadPlugins();
       if (!res.total) {
         toast('HEALTH // 当前没有声明健康检查动作的启用插件');
       } else {
@@ -351,6 +442,7 @@ function ProtocolHubWorkspace({
           3600,
         );
       }
+      await refreshPluginsAfterMutation();
     } catch (e) {
       toast(`批量体检失败：${e instanceof Error ? e.message : String(e)}`);
     }
@@ -367,7 +459,7 @@ function ProtocolHubWorkspace({
     try {
       await protocolApi.uninstallPlugin(p.id);
       toast(`已卸载插件 ${p.name}`);
-      await loadPlugins();
+      await refreshPluginsAfterMutation();
     } catch (e) {
       toast(`卸载失败：${e instanceof Error ? e.message : String(e)}`);
     }
@@ -376,9 +468,9 @@ function ProtocolHubWorkspace({
   return (
     <AppShell
       brandTitle="PROTOCOL HUB"
-      brandVersion="V0.5.3"
+      brandVersion="V0.5.4"
       brandSub="ENDFIELD // TACTICAL AUTOMATION TERMINAL"
-      navItems={NAV_ITEMS}
+      navItems={visibleNavItems}
       activeTab={activeTab}
       onSelectTab={id => void handleSelectTab(id)}
       theme={theme}
@@ -404,6 +496,8 @@ function ProtocolHubWorkspace({
       {activeTab === 'plugins' && (
         <PluginsPage
           plugins={plugins}
+          loading={pluginsLoading}
+          isAdmin={user.is_admin}
           listener={listener}
           onUploadClick={() => setUploadOpen(true)}
           onReloadPlugins={handleReloadPlugins}
@@ -422,6 +516,7 @@ function ProtocolHubWorkspace({
       {activeTab === 'runs' && (
         <RunsPage
           plugins={plugins}
+          isAdmin={user.is_admin}
           runs={runs}
           total={runsTotal}
           okTotal={runsOkTotal}
@@ -445,16 +540,20 @@ function ProtocolHubWorkspace({
       <div className={activeTab === 'console' ? 'flex-1 min-h-0 flex flex-col' : 'hidden'}>
         <ConsolePage
           active={activeTab === 'console'}
+          canExecute={user.is_admin}
           plugins={plugins}
           listener={listener}
           onCommandDone={() => {
-            void Promise.all([loadPlugins(), loadSettings()]).catch(() => {});
+            const refreshes: Promise<unknown>[] = [loadPlugins()];
+            if (user.is_admin) refreshes.push(loadSettings());
+            void Promise.all(refreshes).catch(() => {});
           }}
         />
       </div>
 
-      {activeTab === 'settings' && (
+      {activeTab === 'settings' && user.is_admin && (
         <SettingsPage
+          currentUser={user}
           settings={settings}
           listener={listener}
           plugins={plugins}
@@ -463,8 +562,9 @@ function ProtocolHubWorkspace({
             settingsDirtyRef.current = false;
             setSettings(nextSettings);
             setListener(nextListener);
-            await loadPlugins();
+            await refreshPluginsAfterMutation();
           }}
+          onCurrentUserUpdated={onUserUpdated}
           onListenerUpdated={setListener}
           onDirtyChange={setSettingsDirty}
         />
@@ -474,7 +574,7 @@ function ProtocolHubWorkspace({
         plugin={configPlugin}
         settings={settings}
         onClose={closeConfigModal}
-        onSaved={loadPlugins}
+        onSaved={refreshPluginsAfterMutation}
         onDirtyChange={setConfigDirty}
       />
 
@@ -482,7 +582,7 @@ function ProtocolHubWorkspace({
         plugin={actionState?.plugin ?? null}
         initialActionId={actionState?.actionId ?? null}
         onClose={() => setActionState(null)}
-        onExecuted={loadPlugins}
+        onExecuted={refreshPluginsAfterMutation}
       />
 
       <Modal
@@ -509,7 +609,7 @@ function ProtocolHubWorkspace({
               </Button>
               {(() => {
                 const target = plugins.find(p => p.id === logRun.plugin_id);
-                if (!target || target.load_error) return null;
+                if (!user.is_admin || !target || target.load_error) return null;
                 return (
                   <Button
                     variant="accent"
@@ -569,7 +669,7 @@ function ProtocolHubWorkspace({
       <UploadModal
         open={uploadOpen}
         onClose={() => setUploadOpen(false)}
-        onUploaded={loadPlugins}
+        onUploaded={refreshPluginsAfterMutation}
       />
     </AppShell>
   );
@@ -586,6 +686,7 @@ function ProtocolHubInner() {
   }, []);
 
   useEffect(() => {
+    const ctrl = new AbortController();
     setOnAuthRequired(setupReq => {
       setUser(null);
       setAuthMode(setupReq ? 'setup' : 'login');
@@ -593,27 +694,40 @@ function ProtocolHubInner() {
 
     (async () => {
       try {
-        const st = await protocolApi.authStatus();
+        const st = await protocolApi.authStatus(ctrl.signal);
+        if (ctrl.signal.aborted) return;
         if (st.setup_required) {
           setAuthMode('setup');
           return;
         }
-      } catch {}
+      } catch (e) {
+        if (ctrl.signal.aborted || isAbortError(e)) return;
+      }
       try {
-        const me = await protocolApi.authMe();
+        const me = await protocolApi.authMe(ctrl.signal);
+        if (ctrl.signal.aborted) return;
         onAuthed(me);
-      } catch {
+      } catch (e) {
+        if (ctrl.signal.aborted || isAbortError(e)) return;
         setAuthMode(prev => (prev === 'setup' ? 'setup' : 'login'));
       }
     })();
 
-    return () => setOnAuthRequired(null);
+    return () => {
+      ctrl.abort();
+      setOnAuthRequired(null);
+    };
   }, [onAuthed]);
 
   const handleLogout = useCallback(async () => {
-    await protocolApi.authLogout();
-    setUser(null);
-    setAuthMode('login');
+    try {
+      await protocolApi.authLogout();
+    } catch {
+      // Local logout still protects the current UI session if the network request fails.
+    } finally {
+      setUser(null);
+      setAuthMode('login');
+    }
   }, []);
 
   if (authMode === 'setup' || authMode === 'login') {

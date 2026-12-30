@@ -8,6 +8,8 @@ interface UploadModalProps {
   onUploaded: () => Promise<void>;
 }
 
+const MAX_UPLOAD_BYTES = 20 * 1024 * 1024;
+
 function formatBytes(n: number): string {
   if (n < 1024) return `${n} B`;
   if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
@@ -20,6 +22,7 @@ export function UploadModal({ open, onClose, onUploaded }: UploadModalProps) {
   const closeTimerRef = useRef<number | null>(null);
   const openRef = useRef(open);
   const mountedRef = useRef(true);
+  const uploadAbortRef = useRef<AbortController | null>(null);
   openRef.current = open;
   const [file, setFile] = useState<File | null>(null);
   const [overwrite, setOverwrite] = useState(true);
@@ -40,6 +43,7 @@ export function UploadModal({ open, onClose, onUploaded }: UploadModalProps) {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      uploadAbortRef.current?.abort();
       clearCloseTimer();
     };
   }, []);
@@ -47,9 +51,12 @@ export function UploadModal({ open, onClose, onUploaded }: UploadModalProps) {
   useEffect(() => {
     if (open) return;
     uploadSeqRef.current += 1;
+    uploadAbortRef.current?.abort();
+    uploadAbortRef.current = null;
     clearCloseTimer();
     setFile(null);
     setDragover(false);
+    setOverwrite(true);
     setResult(null);
     setUploading(false);
     if (inputRef.current) inputRef.current.value = '';
@@ -57,9 +64,12 @@ export function UploadModal({ open, onClose, onUploaded }: UploadModalProps) {
 
   const handleClose = () => {
     uploadSeqRef.current += 1;
+    uploadAbortRef.current?.abort();
+    uploadAbortRef.current = null;
     clearCloseTimer();
     setFile(null);
     setDragover(false);
+    setOverwrite(true);
     setResult(null);
     setUploading(false);
     if (inputRef.current) inputRef.current.value = '';
@@ -68,9 +78,24 @@ export function UploadModal({ open, onClose, onUploaded }: UploadModalProps) {
 
   const pickFile = (f?: File | null) => {
     if (!f) return;
+    const clearSelection = () => {
+      setFile(null);
+      setResult(null);
+      if (inputRef.current) inputRef.current.value = '';
+    };
     if (!f.name.toLowerCase().endsWith('.zip')) {
       toast('请选择 .ZIP 格式的插件压缩包');
-      if (inputRef.current) inputRef.current.value = '';
+      clearSelection();
+      return;
+    }
+    if (f.size <= 0) {
+      toast('插件压缩包不能为空文件');
+      clearSelection();
+      return;
+    }
+    if (f.size > MAX_UPLOAD_BYTES) {
+      toast('插件压缩包不能超过 20 MB');
+      clearSelection();
       return;
     }
     setFile(f);
@@ -79,14 +104,24 @@ export function UploadModal({ open, onClose, onUploaded }: UploadModalProps) {
 
   const handleSubmit = async () => {
     if (!file) return;
+    uploadAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    uploadAbortRef.current = ctrl;
     const seq = ++uploadSeqRef.current;
     setUploading(true);
     setResult(null);
     try {
-      const data = await protocolApi.uploadPluginZip(file, overwrite);
-      if (!mountedRef.current) return;
+      const data = await protocolApi.uploadPluginZip(file, overwrite, ctrl.signal);
+      if (!mountedRef.current || ctrl.signal.aborted) return;
       await onUploaded();
-      if (seq !== uploadSeqRef.current || !mountedRef.current || !openRef.current) return;
+      if (
+        seq !== uploadSeqRef.current ||
+        !mountedRef.current ||
+        !openRef.current ||
+        ctrl.signal.aborted
+      ) {
+        return;
+      }
       const p = data.plugin || {};
       toast(`插件 ${p.name || p.id} 已热装载`);
       setResult({
@@ -96,12 +131,21 @@ export function UploadModal({ open, onClose, onUploaded }: UploadModalProps) {
       clearCloseTimer();
       closeTimerRef.current = window.setTimeout(handleClose, 900);
     } catch (e) {
-      if (seq !== uploadSeqRef.current || !mountedRef.current || !openRef.current) return;
+      if (
+        ctrl.signal.aborted ||
+        seq !== uploadSeqRef.current ||
+        !mountedRef.current ||
+        !openRef.current
+      ) {
+        return;
+      }
       setResult({
         kind: 'err',
         text: `INSTALL FAILED // ${e instanceof Error ? e.message : String(e)}`,
       });
       setUploading(false);
+    } finally {
+      if (uploadAbortRef.current === ctrl) uploadAbortRef.current = null;
     }
   };
 
@@ -179,7 +223,7 @@ export function UploadModal({ open, onClose, onUploaded }: UploadModalProps) {
       </div>
 
       <PrefRow
-        title="覆盖已安装的同名插件"
+        title="覆盖同名插件"
         desc={
           <>
             <div>开启：更新升级已有插件时允许覆盖同名插件。</div>

@@ -74,13 +74,84 @@ def _cfg_bool(val, default: bool = False) -> bool:
     return default
 
 
-def _endpoints(ntfy_cfg: dict) -> list[str]:
-    out = []
+def _valid_topic_name(topic: str) -> bool:
+    return bool(topic) and not any(ch.isspace() for ch in topic) and "/" not in topic and ".." not in topic
+
+
+def _parse_endpoint(raw: str) -> tuple[str, str]:
+    value = str(raw or "").strip()
+    if not value:
+        return "", ""
+    if any(ch.isspace() or ord(ch) < 32 for ch in value):
+        return "", "ntfy 服务器地址不能包含空白或控制字符"
+    try:
+        parts = urllib.parse.urlsplit(value)
+        _ = parts.port
+    except Exception:
+        return "", "ntfy 服务器地址格式无效"
+    if parts.scheme.lower() not in ("http", "https"):
+        return "", "ntfy 服务器地址仅支持 http:// 或 https://"
+    if not parts.netloc or not parts.hostname:
+        return "", "ntfy 服务器地址缺少主机名"
+    if parts.query or parts.fragment:
+        return "", "ntfy 服务器地址不能包含查询参数或片段"
+    return value.rstrip("/"), ""
+
+
+def _endpoints_with_errors(ntfy_cfg: dict) -> tuple[list[str], str]:
+    out: list[str] = []
+    first_error = ""
     for k in ("host", "base"):  # 容器内优先走内网 host，失败回退公网 base
-        u = str(ntfy_cfg.get(k) or "").strip().rstrip("/")
+        raw = str(ntfy_cfg.get(k) or "").strip()
+        if not raw:
+            continue
+        u, error = _parse_endpoint(raw)
+        if error:
+            first_error = first_error or error
+            continue
         if u and u not in out:
             out.append(u)
-    return out
+    return out, first_error
+
+
+def _endpoints(ntfy_cfg: dict) -> list[str]:
+    return _endpoints_with_errors(ntfy_cfg)[0]
+
+
+def _effective_port(parts: urllib.parse.SplitResult) -> int:
+    if parts.port is not None:
+        return parts.port
+    return 443 if parts.scheme.lower() == "https" else 80
+
+
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Reject redirects to another origin or a non-http(s) scheme."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        origin = urllib.parse.urlsplit(req.full_url)
+        target = urllib.parse.urlsplit(urllib.parse.urljoin(req.full_url, newurl))
+        if (
+            origin.scheme.lower() not in ("http", "https")
+            or not origin.hostname
+            or target.scheme.lower() not in ("http", "https")
+            or not target.hostname
+        ):
+            return None
+        if (target.hostname or "").lower() != (origin.hostname or "").lower():
+            return None
+        origin_port = _effective_port(origin)
+        target_port = _effective_port(target)
+        if target_port != origin_port and not (
+            origin.scheme.lower() == "http"
+            and target.scheme.lower() == "https"
+            and origin_port == 80
+            and target_port == 443
+        ):
+            return None
+        if origin.scheme.lower() == "https" and target.scheme.lower() == "http":
+            # Never downgrade an authenticated ntfy request to cleartext.
+            return None
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
 _SENSITIVE_KEY_RE = re.compile(r"(password|passwd|secret|token|cookie|api_key|apikey)", re.I)
@@ -115,6 +186,7 @@ def _is_private_or_lan_host(url: str) -> bool:
 def _open_url(req: urllib.request.Request, timeout: int):
     # 直接连 ntfy，绕过代理环境变量，避免内网地址误走外部代理
     handlers = [
+        _SafeRedirectHandler(),
         urllib.request.HTTPSHandler(context=_SSL_STRICT),
         urllib.request.ProxyHandler({}),
     ]
@@ -126,6 +198,7 @@ def _open_url(req: urllib.request.Request, timeout: int):
             and _is_private_or_lan_host(req.full_url)
         ):
             lax = [
+                _SafeRedirectHandler(),
                 urllib.request.HTTPSHandler(context=_SSL_LAX),
                 urllib.request.ProxyHandler({}),
             ]
@@ -146,9 +219,13 @@ def push_card(
 ) -> tuple[bool, str]:
     """Send structured JSON card via ntfy root endpoint POST /."""
     topic = (topic_override or str(ntfy_cfg.get("notify_topic") or "")).strip()
-    eps = _endpoints(ntfy_cfg)
+    eps, endpoint_error = _endpoints_with_errors(ntfy_cfg)
+    if endpoint_error:
+        return False, endpoint_error
     if not eps or not topic:
         return False, "ntfy 缺少服务器地址或通知话题"
+    if not _valid_topic_name(topic):
+        return False, "ntfy 通知话题不能包含空格、斜杠 / 或 .."
 
     payload: dict = {
         "topic": topic,
@@ -268,14 +345,25 @@ class NtfyCommandListener:
         cmd_enabled = _cfg_bool(cfg.get("cmd_enabled"), True)
         has_secret = bool(str(cfg.get("cmd_secret") or "").strip())
         enabled = cmd_enabled and has_secret
-        eps = _endpoints(cfg)
+        eps, endpoint_error = _endpoints_with_errors(cfg)
         with self._status_lock:
             if cmd_topic != self.status.get("cmd_topic", ""):
                 self._last_msg_id = ""
                 self._seen_ids.clear()
-            if not enabled or not cmd_topic or not eps:
-                err = "未配置指令密钥，远程指令已禁用" if (cmd_enabled and not has_secret) else ""
+            if not enabled:
+                err = "未配置指令密钥，远程指令已禁用" if cmd_enabled else ""
                 self.status.update(state="disabled", endpoint="", cmd_topic=cmd_topic, last_error=err)
+            elif not cmd_topic:
+                self.status.update(state="disabled", endpoint="", cmd_topic=cmd_topic, last_error="")
+            elif endpoint_error:
+                self.status.update(state="error", endpoint="", cmd_topic=cmd_topic, last_error=endpoint_error)
+            elif not eps:
+                self.status.update(
+                    state="disabled",
+                    endpoint="",
+                    cmd_topic=cmd_topic,
+                    last_error="未配置 ntfy 服务器地址",
+                )
             else:
                 self.status.update(state="connecting", endpoint=eps[0], cmd_topic=cmd_topic, last_error="")
         self._reconnect.set()
@@ -309,7 +397,7 @@ class NtfyCommandListener:
             cmd_enabled = _cfg_bool(cfg.get("cmd_enabled"), True)
             has_secret = bool(str(cfg.get("cmd_secret") or "").strip())
             enabled = cmd_enabled and has_secret
-            eps = _endpoints(cfg)
+            eps, endpoint_error = _endpoints_with_errors(cfg)
 
             if cmd_topic != active_topic:
                 with self._status_lock:
@@ -317,9 +405,22 @@ class NtfyCommandListener:
                     self._seen_ids.clear()
                 active_topic = cmd_topic
 
-            if not enabled or not cmd_topic or not eps:
-                err = "未配置指令密钥，远程指令已禁用" if (cmd_enabled and not has_secret) else ""
+            if not enabled:
+                err = "未配置指令密钥，远程指令已禁用" if cmd_enabled else ""
                 self._set_status(state="disabled", endpoint="", cmd_topic=cmd_topic, last_error=err)
+                self._reconnect.wait(timeout=10)
+                continue
+            if not cmd_topic:
+                self._set_status(state="disabled", endpoint="", cmd_topic=cmd_topic, last_error="")
+                self._reconnect.wait(timeout=10)
+                continue
+            if endpoint_error or not eps:
+                self._set_status(
+                    state="error" if endpoint_error else "disabled",
+                    endpoint="",
+                    cmd_topic=cmd_topic,
+                    last_error=endpoint_error or "未配置 ntfy 服务器地址",
+                )
                 self._reconnect.wait(timeout=10)
                 continue
 

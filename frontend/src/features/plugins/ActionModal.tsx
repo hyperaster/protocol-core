@@ -27,6 +27,7 @@ export function ActionModal({
   const runningRef = useRef(false);
   const argInputRef = useRef<HTMLInputElement>(null);
   const reqSeqRef = useRef(0);
+  const abortRef = useRef<AbortController | null>(null);
 
   const actions = useMemo(() => plugin?.actions || [], [plugin]);
   const currentAct = useMemo(
@@ -35,6 +36,8 @@ export function ActionModal({
   );
 
   const handleClose = useCallback(() => {
+    abortRef.current?.abort();
+    abortRef.current = null;
     reqSeqRef.current += 1;
     runningRef.current = false;
     setRunning(false);
@@ -46,23 +49,27 @@ export function ActionModal({
       if (runningRef.current) return;
       runningRef.current = true;
       const seq = ++reqSeqRef.current;
+      abortRef.current?.abort();
+      const ctrl = new AbortController();
+      abortRef.current = ctrl;
       setRunning(true);
       setStatus('EXECUTING...');
       setOutput(
         `> ${p.command_prefix} ${actionId} ${args.join(' ')} ${isDry ? '--dry' : ''}\n执行中，请稍候...`,
       );
       try {
-        const res = await protocolApi.runPluginAction(p.id, actionId, args, isDry);
-        if (reqSeqRef.current !== seq) return;
+        const res = await protocolApi.runPluginAction(p.id, actionId, args, isDry, ctrl.signal);
+        if (reqSeqRef.current !== seq || ctrl.signal.aborted) return;
         const run = res.run;
         setStatus(`${run.ok ? 'OK' : 'FAIL'} · ${run.duration_ms ?? 0} MS`);
         setOutput(run.output || run.summary || '（无输出）');
         void onExecuted();
       } catch (e) {
-        if (reqSeqRef.current !== seq) return;
+        if (reqSeqRef.current !== seq || ctrl.signal.aborted) return;
         setStatus('ERROR');
         setOutput(e instanceof Error ? e.message : String(e));
       } finally {
+        if (abortRef.current === ctrl) abortRef.current = null;
         if (reqSeqRef.current === seq) {
           runningRef.current = false;
           setRunning(false);
@@ -73,6 +80,8 @@ export function ActionModal({
   );
 
   useEffect(() => {
+    abortRef.current?.abort();
+    abortRef.current = null;
     reqSeqRef.current += 1;
     runningRef.current = false;
     setRunning(false);
@@ -98,6 +107,8 @@ export function ActionModal({
     }
 
     return () => {
+      abortRef.current?.abort();
+      abortRef.current = null;
       reqSeqRef.current += 1;
       if (focusTimer !== null) window.clearTimeout(focusTimer);
     };

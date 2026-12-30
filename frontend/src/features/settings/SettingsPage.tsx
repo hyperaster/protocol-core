@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { protocolApi } from '../../api/client';
-import type { HubSettings, ListenerStatus, PluginInfo } from '../../api/types';
+import type { HubSettings, ListenerStatus, PluginInfo, UserInfo } from '../../api/types';
 import {
   Button,
   Field,
@@ -12,21 +12,26 @@ import {
   useToast,
   type KpiTone,
 } from '../../components/endfield';
+import { UsersPanel } from './UsersPanel';
 
 interface SettingsPageProps {
+  currentUser: UserInfo;
   settings: HubSettings | null;
   listener: ListenerStatus | null;
   plugins: PluginInfo[];
   onSaved: (settings: HubSettings, listener: ListenerStatus) => Promise<void>;
+  onCurrentUserUpdated: (user: UserInfo) => void;
   onListenerUpdated?: (listener: ListenerStatus) => void;
   onDirtyChange?: (dirty: boolean) => void;
 }
 
 export function SettingsPage({
+  currentUser,
   settings,
   listener,
   plugins,
   onSaved,
+  onCurrentUserUpdated,
   onListenerUpdated,
   onDirtyChange,
 }: SettingsPageProps) {
@@ -85,7 +90,7 @@ export function SettingsPage({
       consolePushNtfy !== Boolean(settings.ui?.console_push_ntfy) ||
       cmdEnabled !== Boolean(n.cmd_enabled) ||
       cmdTopic.trim() !== (n.cmd_topic || '') ||
-      cmdSecret.trim() !== (n.cmd_secret || '')
+      cmdSecret !== (n.cmd_secret || '')
     );
   }, [settings, ntfyBase, ntfyHost, ntfyToken, notifyTopic, unifiedNotify, cronFailAlert, consolePushNtfy, cmdEnabled, cmdTopic, cmdSecret]);
 
@@ -120,6 +125,20 @@ export function SettingsPage({
   }, [listener]);
 
   const handleSave = async () => {
+    if (!settings) {
+      toast('系统配置尚未加载完成，请稍后重试');
+      return;
+    }
+    const checkedTopics = [
+      ['推送目标话题', notifyTopic.trim()],
+      ['指令监听话题', cmdTopic.trim()],
+    ] as const;
+    for (const [label, topic] of checkedTopics) {
+      if (topic && (/\s/.test(topic) || topic.includes('/') || topic.includes('..'))) {
+        toast(`${label}不能包含空格、斜杠 / 或 ..`);
+        return;
+      }
+    }
     setSaving(true);
     try {
       const payload: HubSettings = {
@@ -132,7 +151,7 @@ export function SettingsPage({
           cron_fail_alert: cronFailAlert,
           cmd_enabled: cmdEnabled,
           cmd_topic: cmdTopic.trim(),
-          cmd_secret: cmdSecret.trim(),
+          cmd_secret: cmdSecret,
         },
         ui: {
           console_push_ntfy: consolePushNtfy,
@@ -150,6 +169,7 @@ export function SettingsPage({
   };
 
   const handleTestNtfy = async () => {
+    if (!settings) return;
     try {
       const override = dirty
         ? {
@@ -173,6 +193,7 @@ export function SettingsPage({
   };
 
   const handleReconnect = async () => {
+    if (!settings) return;
     setReconnecting(true);
     try {
       const res = await protocolApi.reconnectNtfy();
@@ -207,7 +228,7 @@ export function SettingsPage({
       <HeroBanner
         kicker="SECTOR 04 // SYSTEM CONTROL"
         title="SETTINGS // 系统设置"
-        desc="统一管理 NTFY 推送通道、双向指令监听与终端行为开关。"
+        desc="统一管理 NTFY 推送通道、双向指令监听、终端行为开关与账号权限。"
       />
 
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
@@ -417,8 +438,15 @@ export function SettingsPage({
         </Panel>
         </div>
 
+        <UsersPanel
+          currentUser={currentUser}
+          onCurrentUserUpdated={onCurrentUserUpdated}
+        />
+
         <div className="px-4 py-3 bg-[var(--surface)] border border-[var(--border-strong)] shadow-[var(--card-shadow)] flex items-center justify-between gap-2 flex-wrap">
-          {dirty ? (
+          {!settings ? (
+            <span className="ef-mono text-[11px] text-[var(--text-3)]">正在加载系统配置</span>
+          ) : dirty ? (
             <span className="ef-mono text-[11px] font-bold text-[var(--warn)]">存在未保存修改</span>
           ) : (
             <span className="ef-mono text-[11px] text-[var(--text-3)]">配置已同步</span>
@@ -429,17 +457,23 @@ export function SettingsPage({
                 撤销改动
               </Button>
             )}
-            <Button variant="outline" onClick={handleTestNtfy}>
+            <Button variant="outline" disabled={!settings} onClick={handleTestNtfy}>
               发送测试通知
             </Button>
             <Button
               variant="outline"
-              disabled={reconnecting || !cmdEnabled || !cmdSecret.trim() || listener?.state === 'disabled'}
+              disabled={
+                !settings ||
+                reconnecting ||
+                !cmdEnabled ||
+                !cmdSecret.trim() ||
+                listener?.state === 'disabled'
+              }
               onClick={handleReconnect}
             >
               {reconnecting ? '重连中...' : '↻ 立即重连'}
             </Button>
-            <Button variant="accent" disabled={saving} onClick={handleSave}>
+            <Button variant="accent" disabled={saving || !settings} onClick={handleSave}>
               {saving ? '保存中...' : 'APPLY // 保存'}
             </Button>
           </div>

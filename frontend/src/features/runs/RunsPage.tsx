@@ -12,6 +12,7 @@ export interface RunsFilterState {
 
 interface RunsPageProps {
   plugins: PluginInfo[];
+  isAdmin: boolean;
   runs: RunRecord[];
   total: number;
   okTotal: number;
@@ -49,6 +50,7 @@ function formatDuration(ms?: number): string {
 
 export function RunsPage({
   plugins,
+  isAdmin,
   runs,
   total,
   okTotal,
@@ -130,13 +132,15 @@ export function RunsPage({
             <Button variant="outline" onClick={onRefresh}>
               ↻ 刷新记录
             </Button>
-            <Button
-              variant="danger"
-              disabled={runs.length === 0 || loading || clearing}
-              onClick={() => void handleClear()}
-            >
-              {clearing ? '清空中...' : '清空日志'}
-            </Button>
+            {isAdmin && (
+              <Button
+                variant="danger"
+                disabled={runs.length === 0 || loading || clearing}
+                onClick={() => void handleClear()}
+              >
+                {clearing ? '清空中...' : '清空日志'}
+              </Button>
+            )}
           </>
         }
       />

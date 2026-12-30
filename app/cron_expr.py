@@ -13,11 +13,14 @@ def _parse_field(expr: str, lo: int, hi: int) -> set[int]:
     for part in expr.split(","):
         part = part.strip()
         if not part:
-            continue
+            raise ValueError(f"empty list item in cron field: {expr!r}")
         step = 1
         if "/" in part:
             base, step_s = part.split("/", 1)
-            step = int(step_s)
+            try:
+                step = int(step_s)
+            except ValueError:
+                raise ValueError(f"invalid step: {part}")
             if step <= 0:
                 raise ValueError(f"invalid step: {part}")
         else:
@@ -39,6 +42,22 @@ def _parse_field(expr: str, lo: int, hi: int) -> set[int]:
     return out
 
 
+def _is_wildcard_field(expr: str) -> bool:
+    """True when the field includes a full-range wildcard (e.g. *, */1, */01)."""
+    for part in expr.split(","):
+        base, sep, step_s = part.strip().partition("/")
+        if base != "*":
+            continue
+        if not sep:
+            return True
+        try:
+            if int(step_s) == 1:
+                return True
+        except ValueError:
+            pass
+    return False
+
+
 class CronSchedule:
     """Standard 5-field cron: minute hour dom month dow (0 or 7 = Sunday)."""
 
@@ -51,11 +70,11 @@ class CronSchedule:
         self.hours = _parse_field(parts[1], 0, 23)
         self.doms = _parse_field(parts[2], 1, 31)
         # Wildcard status is syntactic; expanded ranges like 1-31 or 0-6 remain restricted fields per standard cron OR semantics.
-        self.dom_star = parts[2].strip() in ("*", "*/1")
+        self.dom_star = _is_wildcard_field(parts[2])
         self.months = _parse_field(parts[3], 1, 12)
         raw_dows = _parse_field(parts[4], 0, 7)
         self.dows = {0 if d == 7 else d for d in raw_dows}
-        self.dow_star = parts[4].strip() in ("*", "*/1")
+        self.dow_star = _is_wildcard_field(parts[4])
 
     def matches(self, dt: datetime.datetime) -> bool:
         if dt.month not in self.months:

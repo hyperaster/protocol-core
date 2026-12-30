@@ -15,7 +15,7 @@ from app.commands import CommandRouter
 from app.cron_expr import next_runs
 from app.ntfy_client import NtfyCommandListener, push_card
 from app.plugin_manager import PluginManager, coerce_bool_strict
-from app.store import AlreadyInitializedError, DataStore
+from app.store import AlreadyInitializedError, DataStore, UserConflictError
 
 
 def create_server(
@@ -27,7 +27,7 @@ def create_server(
     router: CommandRouter,
     listener: NtfyCommandListener,
 ) -> ThreadingHTTPServer:
-    web_root = os.path.abspath(web_dir)
+    web_root = os.path.realpath(os.path.abspath(web_dir))
     auth_svc = AuthService(store)
 
     class Handler(BaseHTTPRequestHandler):
@@ -57,20 +57,25 @@ def create_server(
                 length = int(self.headers.get("Content-Length") or 0)
             except ValueError:
                 self.close_connection = True
-                return {}
-            if length <= 0:
+                raise ValueError("无效的 Content-Length")
+            if length == 0:
                 self._body_consumed = True
                 return {}
+            if length < 0:
+                self.close_connection = True
+                raise ValueError("无效的 Content-Length")
             if length > 2 * 1024 * 1024:
                 self.close_connection = True
-                return {}
+                raise ValueError("请求体过大（上限 2 MB）")
             raw = self.rfile.read(length)
             self._body_consumed = True
             try:
                 data = json.loads(raw.decode("utf-8"))
-                return data if isinstance(data, dict) else {}
             except Exception:
-                return {}
+                raise ValueError("请求体不是有效 JSON")
+            if not isinstance(data, dict):
+                raise ValueError("请求体必须为 JSON 对象")
+            return data
 
         def _is_https_request(self) -> bool:
             return self.headers.get("X-Forwarded-Proto", "").strip().lower() == "https"
@@ -91,7 +96,7 @@ def create_server(
 
         def _require_user(self) -> dict | None:
             u = auth_svc.authenticate_request(self.headers, self.path)
-            if u and u.get("is_admin"):
+            if u:
                 return u
             self._send_json(
                 {
@@ -103,9 +108,9 @@ def create_server(
             )
             return None
 
-        def _require_admin(self) -> dict | None:
-            u = self._require_user()
-            if not u:
+        def _require_admin(self, user: dict | None = None) -> dict | None:
+            u = user if user is not None else self._require_user()
+            if u is None:
                 return None
             if not u.get("is_admin"):
                 self._send_json({"error": "需要管理员权限"}, status=403)
@@ -190,9 +195,26 @@ def create_server(
                 return
 
             if path.startswith("/api/"):
-                if not self._require_user():
+                u = self._require_user()
+                if not u:
                     return
 
+                if path == "/api/users" or path.startswith("/api/users/"):
+                    if not self._require_admin(u):
+                        return
+                    if path == "/api/users":
+                        self._send_json({"users": store.list_users()})
+                        return
+                    tail = urllib.parse.unquote(path[len("/api/users/"):]).strip("/")
+                    if not tail.isdigit():
+                        self._send_json({"error": "user not found"}, status=404)
+                        return
+                    user = store.get_user_by_id(int(tail))
+                    if not user:
+                        self._send_json({"error": "user not found"}, status=404)
+                        return
+                    self._send_json({"user": user})
+                    return
                 if path == "/api/ntfy/status":
                     self._send_json({"listener": listener.get_status()})
                     return
@@ -231,6 +253,8 @@ def create_server(
                     self._send_json(res)
                     return
                 if path == "/api/settings":
+                    if not self._require_admin(u):
+                        return
                     self._send_json({
                         "settings": store.get_settings(),
                         "listener": listener.get_status(),
@@ -251,7 +275,7 @@ def create_server(
 
             # Static Vite WebUI
             rel = urllib.parse.unquote(path).lstrip("/") or "index.html"
-            full = os.path.abspath(os.path.join(web_root, rel))
+            full = os.path.realpath(os.path.abspath(os.path.join(web_root, rel)))
             try:
                 outside = os.path.commonpath([web_root, full]) != web_root
             except ValueError:
@@ -263,7 +287,7 @@ def create_server(
                 if "." in os.path.basename(rel) and not rel.endswith(".html"):
                     self._send_json({"error": "not found"}, status=404)
                     return
-                full = os.path.join(web_root, "index.html")
+                full = os.path.realpath(os.path.join(web_root, "index.html"))
                 if not os.path.isfile(full):
                     self._send_json({"error": "index.html missing"}, status=404)
                     return
@@ -272,7 +296,8 @@ def create_server(
                 ctype += "; charset=utf-8"
             with open(full, "rb") as f:
                 data = f.read()
-            is_hashed = rel.startswith("assets/")
+            real_rel = os.path.relpath(full, web_root).replace(os.sep, "/")
+            is_hashed = real_rel.startswith("assets/")
             self._response_started = True
             self.send_response(200)
             self.send_header("Content-Type", ctype)
@@ -374,9 +399,6 @@ def create_server(
                 if not u or not verify_password(u["password_hash"], str(body.get("password", ""))):
                     self._send_json({"error": "用户名或密码错误"}, status=401)
                     return
-                if not u.get("is_admin"):
-                    self._send_json({"error": "仅管理员账号允许登录"}, status=403)
-                    return
                 tok = auth_svc.sign_token(u)
                 self._send_json(
                     {"ok": True, "token": tok, "user": self._pub_user(u)},
@@ -394,10 +416,39 @@ def create_server(
                 )
                 return
 
-            if not self._require_user():
+            current_user = self._require_user()
+            if not current_user:
+                return
+
+            if path == "/api/users":
+                if not self._require_admin(current_user):
+                    return
+                body = self._read_json()
+                try:
+                    raw_username = body.get("username")
+                    if not isinstance(raw_username, str):
+                        raise ValueError("用户名必须为字符串")
+                    raw_password = body.get("password")
+                    if not isinstance(raw_password, str):
+                        raise ValueError("密码必须为字符串")
+                    is_admin = coerce_bool_strict(body.get("is_admin", False), "is_admin")
+                    created = store.create_user(
+                        raw_username,
+                        hash_password(raw_password),
+                        is_admin=is_admin,
+                    )
+                except UserConflictError as e:
+                    self._send_json({"ok": False, "error": str(e)}, status=409)
+                    return
+                except ValueError as e:
+                    self._send_json({"ok": False, "error": str(e)}, status=400)
+                    return
+                self._send_json({"ok": True, "user": self._pub_user(created)})
                 return
 
             if path == "/api/plugins/upload":
+                if not self._require_admin(current_user):
+                    return
                 try:
                     zip_bytes, overwrite_form = self._read_raw_upload()
                     overwrite_qs = (qs.get("overwrite") or [""])[0].strip().lower() in ("1", "true", "yes", "on")
@@ -414,6 +465,8 @@ def create_server(
                     self._send_json({"ok": False, "error": f"安装失败：{e}"}, status=500)
                 return
 
+            if not self._require_admin(current_user):
+                return
             body = self._read_json()
 
             if path == "/api/plugins/reload":
@@ -436,7 +489,7 @@ def create_server(
 
             if path.startswith("/api/plugins/") and path.endswith("/run"):
                 pid = urllib.parse.unquote(path[len("/api/plugins/"):-len("/run")]).strip("/")
-                action = str(body.get("action") or "run").strip()
+                action = str(body.get("action") or "run").strip() or "run"
                 raw_args = body.get("args")
                 if raw_args is None:
                     run_args: list[str] = []
@@ -543,9 +596,60 @@ def create_server(
                 self._handle_change_username()
                 return
 
-            if not self._require_user():
+            current_user = self._require_user()
+            if not current_user:
+                return
+            if not self._require_admin(current_user):
                 return
             body = self._read_json()
+
+            if path.startswith("/api/users/"):
+                tail = urllib.parse.unquote(path[len("/api/users/"):]).strip("/")
+                if not tail.isdigit():
+                    self._send_json({"error": "user not found"}, status=404)
+                    return
+                user_id = int(tail)
+                if not store.get_user_by_id(user_id):
+                    self._send_json({"error": "user not found"}, status=404)
+                    return
+                username_arg = None
+                password_hash = None
+                admin_arg = None
+                try:
+                    if "username" in body:
+                        if not isinstance(body["username"], str):
+                            raise ValueError("用户名必须为字符串")
+                        username_arg = body["username"]
+                    if "password" in body or "new_password" in body:
+                        raw_password = body.get("password") if "password" in body else body.get("new_password")
+                        if not isinstance(raw_password, str):
+                            raise ValueError("密码必须为字符串")
+                        password_hash = hash_password(raw_password)
+                    if "is_admin" in body:
+                        admin_arg = coerce_bool_strict(body["is_admin"], "is_admin")
+                    if username_arg is None and password_hash is None and admin_arg is None:
+                        raise ValueError("没有可更新的账号字段")
+                    updated = store.update_user(
+                        user_id,
+                        username=username_arg,
+                        password_hash=password_hash,
+                        is_admin=admin_arg,
+                    )
+                except UserConflictError as e:
+                    self._send_json({"ok": False, "error": str(e)}, status=409)
+                    return
+                except ValueError as e:
+                    self._send_json({"ok": False, "error": str(e)}, status=400)
+                    return
+                extra_headers = []
+                if user_id == int(current_user["id"]):
+                    tok = auth_svc.sign_token(updated)
+                    extra_headers.append(("Set-Cookie", self._cookie_header(tok)))
+                self._send_json(
+                    {"ok": True, "user": self._pub_user(updated)},
+                    extra_headers=extra_headers,
+                )
+                return
 
             if path.startswith("/api/plugins/"):
                 pid = urllib.parse.unquote(path[len("/api/plugins/"):]).strip("/")
@@ -579,7 +683,35 @@ def create_server(
                 self._send_json({"error": "method not allowed"}, status=405)
                 return
 
-            if not self._require_user():
+            current_user = self._require_user()
+            if not current_user:
+                return
+            if not self._require_admin(current_user):
+                return
+            if path.startswith("/api/users/"):
+                tail = urllib.parse.unquote(path[len("/api/users/"):]).strip("/")
+                if not tail.isdigit():
+                    self._send_json({"error": "user not found"}, status=404)
+                    return
+                user_id = int(tail)
+                if not store.get_user_by_id(user_id):
+                    self._send_json({"error": "user not found"}, status=404)
+                    return
+                try:
+                    removed = store.delete_user(user_id)
+                except UserConflictError as e:
+                    self._send_json({"ok": False, "error": str(e)}, status=409)
+                    return
+                except ValueError as e:
+                    self._send_json({"ok": False, "error": str(e)}, status=400)
+                    return
+                extra_headers = []
+                if user_id == int(current_user["id"]):
+                    extra_headers.append(("Set-Cookie", self._clear_cookie_header()))
+                self._send_json(
+                    {"ok": True, "removed": True, "user": removed},
+                    extra_headers=extra_headers,
+                )
                 return
             if path == "/api/runs":
                 pid = (qs.get("plugin_id") or [""])[0].strip()

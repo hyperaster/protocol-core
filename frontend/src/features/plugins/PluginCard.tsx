@@ -5,6 +5,7 @@ import { Button, Switch } from '../../components/endfield';
 interface PluginCardProps {
   plugin: PluginInfo;
   index: number;
+  canManage: boolean;
   onToggle: (plugin: PluginInfo, enabled: boolean) => void;
   onOpenConfig: (plugin: PluginInfo) => void;
   onOpenQuickMenu: (plugin: PluginInfo, anchor: HTMLElement) => void;
@@ -15,6 +16,7 @@ interface PluginCardProps {
 export function PluginCard({
   plugin: p,
   index,
+  canManage,
   onToggle,
   onOpenConfig,
   onOpenQuickMenu,
@@ -77,12 +79,14 @@ export function PluginCard({
             </div>
           </div>
         </div>
-        <Switch
-          checked={p.enabled}
-          onCheckedChange={checked => onToggle(p, checked)}
-          title="启用或停用插件"
-          className="relative z-[1]"
-        />
+        {canManage && (
+          <Switch
+            checked={p.enabled}
+            onCheckedChange={checked => onToggle(p, checked)}
+            title="启用或停用插件"
+            className="relative z-[1]"
+          />
+        )}
       </div>
 
       {/* Card Body */}
@@ -159,16 +163,20 @@ export function PluginCard({
 
       {/* Card Footer */}
       <div className="flex items-center gap-2 px-3.5 py-2.5 md:px-5 md:py-3 border-t border-[var(--border)] bg-[color-mix(in_srgb,var(--surface-2)_60%,transparent)] flex-wrap">
-        <Button variant="accent" size="sm" onClick={() => onOpenConfig(p)}>
-          ⚙ 参数配置
-        </Button>
-        <Button variant="outline" size="sm" onClick={handleQuickClick}>
-          ▶ 快捷操作 ▾
-        </Button>
+        {canManage && (
+          <>
+            <Button variant="accent" size="sm" onClick={() => onOpenConfig(p)}>
+              ⚙ 参数配置
+            </Button>
+            <Button variant="outline" size="sm" onClick={handleQuickClick}>
+              ▶ 快捷操作 ▾
+            </Button>
+          </>
+        )}
         <Button variant="outline" size="sm" onClick={() => onOpenRuns(p)}>
           日志
         </Button>
-        {!p.builtin && (
+        {canManage && !p.builtin && (
           <Button
             variant="danger"
             size="sm"

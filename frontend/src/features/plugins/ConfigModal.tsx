@@ -22,6 +22,7 @@ const CRON_PRESETS: Array<{ label: string; expr: string }> = [
 ];
 
 const OPTIONAL_SUFFIX_RE = /\s*[（(]可选[）)]\s*$/;
+const INT_RE = /^[+-]?\d+$/;
 
 function parseFieldLabel(spec: SchemaFieldSpec, key: string): { text: string; optional: boolean } {
   const raw = String(spec.description || key).trim();
@@ -92,6 +93,16 @@ export function ConfigModal({ plugin, settings, onClose, onSaved, onDirtyChange 
     onDirtyChange?.(isDirty);
     return () => onDirtyChange?.(false);
   }, [isDirty, onDirtyChange]);
+
+  useEffect(() => {
+    if (!isDirty) return;
+    const onBeforeUnload = (e: BeforeUnloadEvent) => {
+      e.preventDefault();
+      e.returnValue = '';
+    };
+    window.addEventListener('beforeunload', onBeforeUnload);
+    return () => window.removeEventListener('beforeunload', onBeforeUnload);
+  }, [isDirty]);
 
   const requestClose = async () => {
     if (isDirty) {
@@ -198,21 +209,80 @@ export function ConfigModal({ plugin, settings, onClose, onSaved, onDirtyChange 
       }
     } else {
       finalCfg = {};
-      Object.entries(plugin.schema || {}).forEach(([k, spec]) => {
+      let validationError = '';
+      for (const [k, spec] of Object.entries(plugin.schema || {})) {
         const raw = values[k] !== undefined ? values[k] : spec.default;
         const t = (spec.type || 'string').toLowerCase();
-        if (t === 'bool') finalCfg[k] = Boolean(raw);
-        else if (t === 'int') finalCfg[k] = Number.parseInt(String(raw ?? 0), 10) || 0;
-        else if (t === 'select' && typeof spec.default === 'number') {
-          finalCfg[k] = Number.parseInt(String(raw ?? 0), 10) || 0;
+        const label = `配置项「${k}」`;
+        if (t === 'bool') {
+          if (typeof raw === 'boolean') {
+            finalCfg[k] = raw;
+          } else if (raw === 0 || raw === 1) {
+            finalCfg[k] = Boolean(raw);
+          } else {
+            const text = String(raw ?? '').trim().toLowerCase();
+            if (['1', 'true', 'yes', 'on', 'y'].includes(text)) finalCfg[k] = true;
+            else if (['0', 'false', 'no', 'off', 'n'].includes(text)) finalCfg[k] = false;
+            else validationError ||= `${label}需要布尔值`;
+          }
+        } else if (t === 'int' || (t === 'select' && typeof spec.default === 'number')) {
+          const text = raw === null || raw === undefined ? '' : String(raw).trim();
+          const intVal = INT_RE.test(text) ? Number(text) : NaN;
+          if (!Number.isSafeInteger(intVal)) {
+            validationError ||= `${label}需要整数`;
+            continue;
+          }
+          if (spec.min !== undefined && intVal < Number(spec.min)) {
+            validationError ||= `${label}不能小于 ${spec.min}`;
+            continue;
+          }
+          if (spec.max !== undefined && intVal > Number(spec.max)) {
+            validationError ||= `${label}不能大于 ${spec.max}`;
+            continue;
+          }
+          if (t === 'select' && Array.isArray(spec.options) && spec.options.length > 0) {
+            const numericOptions = spec.options
+              .map(o => String(o).trim())
+              .filter(o => INT_RE.test(o))
+              .map(Number);
+            if (numericOptions.length > 0 && !numericOptions.includes(intVal)) {
+              validationError ||= `${label}必须为以下选项之一：${spec.options.join(' / ')}`;
+              continue;
+            }
+          }
+          finalCfg[k] = intVal;
+        } else if (t === 'select') {
+          const text = String(raw ?? '').trim();
+          if (
+            Array.isArray(spec.options) &&
+            spec.options.length > 0 &&
+            !spec.options.some(o => String(o) === text)
+          ) {
+            validationError ||= `${label}必须为以下选项之一：${spec.options.join(' / ')}`;
+            continue;
+          }
+          finalCfg[k] = text;
         } else {
           finalCfg[k] = String(raw ?? '').trim();
         }
-      });
+      }
+      if (validationError) {
+        toast(validationError);
+        return;
+      }
       // Preserve any extra keys not in schema
       Object.entries(values).forEach(([k, v]) => {
         if (!(k in finalCfg)) finalCfg[k] = v;
       });
+    }
+
+    const normalizedTopic = topicName.trim();
+    if (
+      normalizedTopic &&
+      (/\s/.test(normalizedTopic) || normalizedTopic.includes('/') || normalizedTopic.includes('..'))
+    ) {
+      toast('推送话题不能包含空格、斜杠 / 或 ..');
+      return;
     }
 
     const targetId = plugin.id;
@@ -223,7 +293,7 @@ export function ConfigModal({ plugin, settings, onClose, onSaved, onDirtyChange 
         cron_enabled: cronEnabled,
         cron: cronExpr.trim(),
         notify_topic_enabled: topicEnabled,
-        notify_topic: topicName.trim(),
+        notify_topic: normalizedTopic,
         config: finalCfg,
         replace_config: mode === 'json',
       });

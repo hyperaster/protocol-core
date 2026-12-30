@@ -65,6 +65,22 @@ class AlreadyInitializedError(ValueError):
     """Raised when attempting initial admin setup after an account already exists."""
 
 
+class UserConflictError(ValueError):
+    """Raised when an account mutation conflicts with uniqueness or admin invariants."""
+
+
+def _normalize_username(username: str) -> str:
+    if not isinstance(username, str):
+        raise ValueError("用户名必须为字符串")
+    uname = username.strip()
+    if not uname or len(uname) > 48 or any(ch.isspace() for ch in uname):
+        raise ValueError("用户名不能为空、不可包含空格且不超过 48 个字符")
+    return uname
+
+
+def _is_admin_count(users: list[dict[str, Any]]) -> int:
+    return sum(1 for u in users if isinstance(u, dict) and bool(u.get("is_admin")))
+
 
 class DataStore:
     def __init__(self, data_dir: str):
@@ -162,8 +178,18 @@ class DataStore:
     # ==================== Multi-User Account Store ====================
 
     def _load_users_raw(self) -> list[dict[str, Any]]:
-        raw = self.read_json(self.users_path, [])
-        return raw if isinstance(raw, list) else []
+        if not os.path.exists(self.users_path):
+            return []
+        try:
+            with open(self.users_path, encoding="utf-8") as f:
+                raw = json.load(f)
+        except Exception as e:
+            # Never treat an unreadable/corrupt account database as "no users":
+            # that would reopen first-boot setup to unauthenticated callers.
+            raise RuntimeError("用户数据文件损坏或不可读") from e
+        if not isinstance(raw, list):
+            raise RuntimeError("用户数据文件格式无效")
+        return raw
 
     @staticmethod
     def _pub_user(u: dict[str, Any]) -> dict[str, Any]:
@@ -178,10 +204,18 @@ class DataStore:
         with self._lock:
             return len(self._load_users_raw())
 
+    def list_users(self) -> list[dict[str, Any]]:
+        with self._lock:
+            return [
+                self._pub_user(u)
+                for u in self._load_users_raw()
+                if isinstance(u, dict) and "id" in u and "username" in u
+            ]
+
     def get_user_by_id(self, user_id: int, include_secrets: bool = False) -> Optional[dict[str, Any]]:
         with self._lock:
             for u in self._load_users_raw():
-                if int(u.get("id", -1)) == int(user_id):
+                if isinstance(u, dict) and int(u.get("id", -1)) == int(user_id):
                     return dict(u) if include_secrets else self._pub_user(u)
             return None
 
@@ -189,14 +223,12 @@ class DataStore:
         target = username.strip().lower()
         with self._lock:
             for u in self._load_users_raw():
-                if str(u.get("username", "")).strip().lower() == target:
+                if isinstance(u, dict) and str(u.get("username", "")).strip().lower() == target:
                     return dict(u) if include_secrets else self._pub_user(u)
             return None
 
     def setup_admin(self, username: str, password_hash: str) -> dict[str, Any]:
-        uname = username.strip()
-        if not uname or len(uname) > 48 or any(ch.isspace() for ch in uname):
-            raise ValueError("用户名不能为空、不可包含空格且不超过 48 个字符")
+        uname = _normalize_username(username)
         with self._lock:
             users = self._load_users_raw()
             if len(users) > 0:
@@ -206,6 +238,40 @@ class DataStore:
                 "username": uname,
                 "password_hash": password_hash,
                 "is_admin": True,
+                "token_version": 1,
+                "created_at": now_iso(),
+            }
+            users.append(rec)
+            self.write_json(self.users_path, users)
+            return dict(rec)
+
+    def create_user(self, username: str, password_hash: str, is_admin: bool = False) -> dict[str, Any]:
+        uname = _normalize_username(username)
+        if not isinstance(password_hash, str) or not password_hash:
+            raise ValueError("密码哈希不能为空")
+        if not isinstance(is_admin, bool):
+            raise ValueError("is_admin 必须为布尔值")
+        with self._lock:
+            users = self._load_users_raw()
+            if any(
+                isinstance(u, dict)
+                and str(u.get("username", "")).strip().lower() == uname.lower()
+                for u in users
+            ):
+                raise UserConflictError("该用户名已被占用")
+            ids: list[int] = []
+            for u in users:
+                if not isinstance(u, dict):
+                    continue
+                try:
+                    ids.append(int(u.get("id")))
+                except (TypeError, ValueError):
+                    pass
+            rec = {
+                "id": (max(ids) if ids else 0) + 1,
+                "username": uname,
+                "password_hash": password_hash,
+                "is_admin": is_admin,
                 "token_version": 1,
                 "created_at": now_iso(),
             }
@@ -228,35 +294,61 @@ class DataStore:
         user_id: int,
         username: Optional[str] = None,
         password_hash: Optional[str] = None,
+        is_admin: Optional[bool] = None,
     ) -> dict[str, Any]:
         with self._lock:
             users = self._load_users_raw()
             target = None
             for u in users:
-                if int(u.get("id", -1)) == int(user_id):
+                if isinstance(u, dict) and int(u.get("id", -1)) == int(user_id):
                     target = u
                     break
             if target is None:
                 raise ValueError("账号不存在")
 
             if username is not None:
-                uname = username.strip()
-                if not uname or len(uname) > 48 or any(ch.isspace() for ch in uname):
-                    raise ValueError("用户名不能为空、不可包含空格且不超过 48 个字符")
+                uname = _normalize_username(username)
                 if any(
-                    int(u.get("id", -1)) != int(user_id)
+                    isinstance(u, dict)
+                    and int(u.get("id", -1)) != int(user_id)
                     and str(u.get("username", "")).lower() == uname.lower()
                     for u in users
                 ):
-                    raise ValueError("该用户名已被占用")
+                    raise UserConflictError("该用户名已被占用")
                 target["username"] = uname
 
             if password_hash is not None:
+                if not isinstance(password_hash, str) or not password_hash:
+                    raise ValueError("密码哈希不能为空")
                 target["password_hash"] = password_hash
                 target["token_version"] = int(target.get("token_version", 1)) + 1
 
+            if is_admin is not None:
+                if not isinstance(is_admin, bool):
+                    raise ValueError("is_admin 必须为布尔值")
+                if not is_admin and bool(target.get("is_admin")) and _is_admin_count(users) <= 1:
+                    raise UserConflictError("不能取消最后一个管理员的管理员权限")
+                target["is_admin"] = is_admin
+
             self.write_json(self.users_path, users)
             return dict(target)
+
+    def delete_user(self, user_id: int) -> dict[str, Any]:
+        with self._lock:
+            users = self._load_users_raw()
+            idx = -1
+            for i, u in enumerate(users):
+                if isinstance(u, dict) and int(u.get("id", -1)) == int(user_id):
+                    idx = i
+                    break
+            if idx < 0:
+                raise ValueError("账号不存在")
+            target = users[idx]
+            if bool(target.get("is_admin")) and _is_admin_count(users) <= 1:
+                raise UserConflictError("不能删除最后一个管理员")
+            removed = users.pop(idx)
+            self.write_json(self.users_path, users)
+            return self._pub_user(removed)
 
     # ==================== Plugin & Run Store ====================
 

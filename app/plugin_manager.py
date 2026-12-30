@@ -17,10 +17,14 @@ import time
 import traceback
 import uuid
 import zipfile
+import zlib
 
 from app.cron_expr import CronSchedule, validate_cron
 from app.ntfy_client import push_card
 from app.store import DataStore, now_iso
+
+_SECRET_MASK = "******"
+_ZIP_READ_ERRORS = (zipfile.BadZipFile, RuntimeError, EOFError, zlib.error, NotImplementedError)
 
 
 def _is_under_dir(path: str, root: str) -> bool:
@@ -35,8 +39,11 @@ def _is_under_dir(path: str, root: str) -> bool:
 
 
 def _read_zip_limited(zf: zipfile.ZipFile, info: zipfile.ZipInfo, max_bytes: int) -> bytes:
-    with zf.open(info, "r") as f:
-        data = f.read(max_bytes + 1)
+    try:
+        with zf.open(info, "r") as f:
+            data = f.read(max_bytes + 1)
+    except _ZIP_READ_ERRORS as e:
+        raise ValueError(f"无法读取压缩包文件 {info.filename}：{e}")
     if len(data) > max_bytes:
         raise ValueError(f"文件 {info.filename} 体积超出限制（上限 {max_bytes // (1024 * 1024)} MB）")
     return data
@@ -94,6 +101,10 @@ def _validate_plugin_schema(schema: dict) -> None:
     for key, spec in schema.items():
         if not isinstance(spec, dict):
             raise ValueError(f"_conf_schema.json 中配置项「{key}」必须为对象")
+
+
+def _is_password_spec(spec) -> bool:
+    return isinstance(spec, dict) and str(spec.get("type") or "").strip().lower() == "password"
 
 
 class LoadedPlugin:
@@ -327,6 +338,26 @@ class PluginManager:
                 out[k] = spec["default"]
         return out
 
+    @staticmethod
+    def _mask_secret_value(value):
+        return _SECRET_MASK if value else value
+
+    def _mask_config(self, lp: LoadedPlugin, cfg: dict) -> dict:
+        out = dict(cfg or {})
+        for key, spec in (lp.schema or {}).items():
+            if _is_password_spec(spec) and key in out:
+                out[key] = self._mask_secret_value(out[key])
+        return out
+
+    def _mask_schema(self, schema: dict) -> dict:
+        out: dict = {}
+        for key, spec in (schema or {}).items():
+            item = dict(spec) if isinstance(spec, dict) else spec
+            if _is_password_spec(item) and "default" in item:
+                item["default"] = self._mask_secret_value(item["default"])
+            out[key] = item
+        return out
+
     def _merge_effective_record(self, lp: LoadedPlugin, rec: dict) -> dict:
         defaults = self._schema_defaults(lp.schema)
         cfg = {**defaults, **(rec.get("config") or {})}
@@ -430,11 +461,11 @@ class PluginManager:
             "running_task": self.get_running_task(lp.id),
             "load_error": lp.load_error,
             "last_run": eff["last_run"],
-            "config": eff["config"],
+            "config": self._mask_config(lp, eff["config"]),
         }
         if include_schema:
-            item["schema"] = lp.schema
-            item["defaults"] = self._schema_defaults(lp.schema)
+            item["schema"] = self._mask_schema(lp.schema)
+            item["defaults"] = self._mask_config(lp, self._schema_defaults(lp.schema))
         return item
 
     def list_plugins(self, include_schema: bool = False) -> list[dict]:
@@ -479,6 +510,11 @@ class PluginManager:
                     for k, v in patch["config"].items():
                         spec = lp.schema.get(k)
                         if isinstance(spec, dict):
+                            if _is_password_spec(spec) and v == _SECRET_MASK:
+                                # The API exposes password fields as a mask; preserve the stored secret
+                                # when the UI sends that placeholder back unchanged.
+                                base_cfg[k] = cur["config"].get(k, spec.get("default", ""))
+                                continue
                             base_cfg[k] = self._coerce_value(v, spec, key=k)
                         else:
                             base_cfg[k] = v
@@ -538,18 +574,16 @@ class PluginManager:
             total_uncompressed = 0
             for info in zf.infolist():
                 raw_name = info.filename.replace("\\", "/")
-                if not raw_name or raw_name.endswith("/"):
-                    continue
                 parts = [p for p in raw_name.split("/") if p]
-                if not parts:
-                    continue
-                if parts[0] == "__MACOSX" or parts[-1] == ".DS_Store":
-                    continue
                 if raw_name.startswith("/") or any(p in (".", "..") or ":" in p for p in parts):
                     raise ValueError(f"压缩包包含不安全路径：{info.filename}")
                 mode = info.external_attr >> 16
                 if stat.S_ISLNK(mode):
                     raise ValueError(f"插件包不支持符号链接：{info.filename}")
+                if not raw_name or raw_name.endswith("/") or not parts:
+                    continue
+                if parts[0] == "__MACOSX" or parts[-1] == ".DS_Store":
+                    continue
                 total_uncompressed += info.file_size
                 if total_uncompressed > 50 * 1024 * 1024:
                     raise ValueError("插件包解压后体积超过 50 MB 上限")
@@ -571,6 +605,19 @@ class PluginManager:
             else:
                 for info, parts in members:
                     normalized.append((info, "/".join(parts)))
+
+            normalized_paths = [rel for _, rel in normalized]
+            seen_paths: set[str] = set()
+            for rel in normalized_paths:
+                if rel in seen_paths:
+                    raise ValueError(f"压缩包包含重复文件路径：{rel}")
+                seen_paths.add(rel)
+            for rel in normalized_paths:
+                parts = rel.split("/")
+                for idx in range(1, len(parts)):
+                    parent = "/".join(parts[:idx])
+                    if parent in seen_paths:
+                        raise ValueError(f"压缩包路径同时被用作文件和目录：{parent}")
 
             file_map = {rel: info for info, rel in normalized}
             if "metadata.json" not in file_map:
@@ -646,15 +693,18 @@ class PluginManager:
                         if os.path.commonpath([staging_abs, dst]) != staging_abs or dst == staging_abs:
                             raise ValueError(f"非法解压目标：{rel}")
                         os.makedirs(os.path.dirname(dst), exist_ok=True)
-                        with zf.open(info, "r") as src_f, open(dst, "wb") as out_f:
-                            while True:
-                                chunk = src_f.read(65536)
-                                if not chunk:
-                                    break
-                                actual_bytes += len(chunk)
-                                if actual_bytes > max_uncompressed:
-                                    raise ValueError("插件包解压后体积超过 50 MB 上限")
-                                out_f.write(chunk)
+                        try:
+                            with zf.open(info, "r") as src_f, open(dst, "wb") as out_f:
+                                while True:
+                                    chunk = src_f.read(65536)
+                                    if not chunk:
+                                        break
+                                    actual_bytes += len(chunk)
+                                    if actual_bytes > max_uncompressed:
+                                        raise ValueError("插件包解压后体积超过 50 MB 上限")
+                                    out_f.write(chunk)
+                        except _ZIP_READ_ERRORS as e:
+                            raise ValueError(f"无法解压文件 {rel}：{e}")
 
                     try:
                         if existed and os.path.exists(target_dir):

@@ -102,7 +102,7 @@ class AuthService:
             return None
 
         user = self.store.get_user_by_id(uid, include_secrets=True)
-        if not user or not user.get("is_admin"):
+        if not user:
             return None
         if int(user.get("token_version", 1)) != ver:
             return None
