@@ -95,7 +95,11 @@ export interface RunRecord {
   duration_ms?: number;
 }
 
+export type NotifyChannel = 'ntfy' | 'email';
+export type MailSecurity = 'none' | 'starttls' | 'ssl';
+
 export interface NtfySettings {
+  notify_channel?: NotifyChannel;
   base: string;
   host: string;
   token: string;
@@ -105,6 +109,16 @@ export interface NtfySettings {
   cmd_topic: string;
   cmd_secret: string;
   cron_fail_alert?: boolean;
+  mail_to?: string;
+  mail_relay_host?: string;
+  mail_from?: string;
+  mail_security?: MailSecurity;
+  mail_username?: string;
+  mail_password?: string;
+  mail_subject_prefix?: string;
+  mail_relay_env_configured?: boolean;
+  mail_from_env_configured?: boolean;
+  mail_has_password?: boolean;
 }
 
 export interface HubSettings {

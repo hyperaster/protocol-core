@@ -468,7 +468,7 @@ function ProtocolHubWorkspace({
   return (
     <AppShell
       brandTitle="PROTOCOL HUB"
-      brandVersion="V0.5.5"
+      brandVersion="V0.5.6"
       brandSub="ENDFIELD // TACTICAL AUTOMATION TERMINAL"
       navItems={visibleNavItems}
       activeTab={activeTab}

@@ -256,7 +256,7 @@ def create_server(
                     if not self._require_admin(u):
                         return
                     self._send_json({
-                        "settings": store.get_settings(),
+                        "settings": store.get_public_settings(),
                         "listener": listener.get_status(),
                     })
                     return
@@ -544,11 +544,13 @@ def create_server(
 
             if path == "/api/settings/test-ntfy":
                 saved_ntfy = store.get_settings()["ntfy"]
-                ntfy_cfg = (
-                    {**saved_ntfy, **body["ntfy"]}
-                    if isinstance(body.get("ntfy"), dict)
-                    else saved_ntfy
-                )
+                if isinstance(body.get("ntfy"), dict):
+                    override = dict(body["ntfy"])
+                    if override.get("mail_password") in ("__KEEP__", "********"):
+                        override["mail_password"] = saved_ntfy.get("mail_password", "")
+                    ntfy_cfg = {**saved_ntfy, **override}
+                else:
+                    ntfy_cfg = saved_ntfy
                 ok, detail = push_card(
                     ntfy_cfg,
                     message="Protocol Hub 通知通道测试成功。\n在指令话题发送 /help 即可远程操控全部协议插件。",
@@ -662,12 +664,12 @@ def create_server(
 
             if path == "/api/settings":
                 try:
-                    saved = store.save_settings(body)
+                    store.save_settings(body)
                 except ValueError as e:
                     self._send_json({"ok": False, "error": str(e)}, status=400)
                     return
                 listener.reload()
-                self._send_json({"ok": True, "settings": saved, "listener": listener.get_status()})
+                self._send_json({"ok": True, "settings": store.get_public_settings(), "listener": listener.get_status()})
                 return
 
             self._send_json({"error": "not found"}, status=404)

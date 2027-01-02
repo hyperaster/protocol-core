@@ -11,6 +11,7 @@ from typing import Any, Optional
 
 DEFAULT_SETTINGS = {
     "ntfy": {
+        "notify_channel": "ntfy",
         "base": "",
         "host": "",
         "token": "",
@@ -20,6 +21,13 @@ DEFAULT_SETTINGS = {
         "cmd_enabled": True,
         "cmd_secret": "",
         "cron_fail_alert": True,
+        "mail_to": "",
+        "mail_relay_host": "",
+        "mail_from": "",
+        "mail_security": "none",
+        "mail_username": "",
+        "mail_password": "",
+        "mail_subject_prefix": "[PROTOCOL HUB]",
     },
     "ui": {
         "title": "Protocol Hub",
@@ -34,7 +42,30 @@ def now_iso() -> str:
 
 
 _NTFY_BOOL_KEYS = ("unified_notify", "cmd_enabled", "cron_fail_alert")
-_NTFY_STR_KEYS = ("base", "host", "token", "notify_topic", "cmd_topic", "cmd_secret")
+_NTFY_STR_KEYS = (
+    "notify_channel",
+    "base",
+    "host",
+    "token",
+    "notify_topic",
+    "cmd_topic",
+    "cmd_secret",
+    "mail_to",
+    "mail_relay_host",
+    "mail_from",
+    "mail_security",
+    "mail_username",
+    "mail_password",
+    "mail_subject_prefix",
+)
+_NTFY_READONLY_KEYS = (
+    "mail_relay_env_configured",
+    "mail_from_env_configured",
+    "mail_has_password",
+)
+_VALID_NOTIFY_CHANNELS = ("ntfy", "email")
+_VALID_MAIL_SECURITIES = ("none", "starttls", "ssl")
+_PASSWORD_KEEP_MARKERS = ("__KEEP__", "********")
 _UI_BOOL_KEYS = ("console_push_ntfy",)
 _UI_STR_KEYS = ("title", "theme")
 
@@ -137,7 +168,13 @@ class DataStore:
                     ntfy[k] = bool(DEFAULT_SETTINGS["ntfy"].get(k, False))
             for k in _NTFY_STR_KEYS:
                 val = ntfy.get(k)
-                ntfy[k] = str(val).strip() if val is not None else ""
+                ntfy[k] = str(val).strip() if (val is not None and k not in ("cmd_secret", "mail_password")) else (str(val) if val is not None else "")
+            if ntfy.get("notify_channel") not in _VALID_NOTIFY_CHANNELS:
+                ntfy["notify_channel"] = "ntfy"
+            if ntfy.get("mail_security") not in _VALID_MAIL_SECURITIES:
+                ntfy["mail_security"] = "none"
+            for rk in _NTFY_READONLY_KEYS:
+                ntfy.pop(rk, None)
             for k in _UI_BOOL_KEYS:
                 try:
                     ui[k] = _coerce_bool_setting(ui.get(k), k)
@@ -149,6 +186,17 @@ class DataStore:
             out = {"ntfy": ntfy, "ui": ui}
             return out
 
+    def get_public_settings(self) -> dict:
+        """Return settings safe for HTTP responses with masked mail_password and env flags."""
+        raw = self.get_settings()
+        ntfy = dict(raw["ntfy"])
+        has_pw = bool(str(ntfy.get("mail_password") or ""))
+        ntfy["mail_password"] = "********" if has_pw else ""
+        ntfy["mail_has_password"] = has_pw
+        ntfy["mail_relay_env_configured"] = bool(os.environ.get("MAIL_RELAY_HOST", "").strip())
+        ntfy["mail_from_env_configured"] = bool(os.environ.get("MAIL_FROM", "").strip())
+        return {"ntfy": ntfy, "ui": dict(raw["ui"])}
+
     def save_settings(self, patch: dict) -> dict:
         if not isinstance(patch, dict):
             raise ValueError("配置更新必须为 JSON 对象")
@@ -158,8 +206,15 @@ class DataStore:
                 if not isinstance(patch.get(sec), dict):
                     continue
                 for k, v in patch[sec].items():
-                    if sec == "ntfy" and k in _NTFY_BOOL_KEYS:
+                    if sec == "ntfy" and k in _NTFY_READONLY_KEYS:
+                        continue
+                    elif sec == "ntfy" and k in _NTFY_BOOL_KEYS:
                         cur[sec][k] = _coerce_bool_setting(v, k)
+                    elif sec == "ntfy" and k == "mail_password":
+                        sval = _coerce_str_setting(v, k, strip=False)
+                        if sval in _PASSWORD_KEEP_MARKERS:
+                            continue
+                        cur[sec][k] = sval
                     elif sec == "ntfy" and k in _NTFY_STR_KEYS:
                         cur[sec][k] = _coerce_str_setting(v, k, strip=(k != "cmd_secret"))
                     elif sec == "ui" and k in _UI_BOOL_KEYS:
@@ -168,6 +223,28 @@ class DataStore:
                         cur[sec][k] = _coerce_str_setting(v, k)
                     else:
                         cur[sec][k] = v
+
+            channel = str(cur["ntfy"].get("notify_channel") or "ntfy").strip().lower()
+            if channel not in _VALID_NOTIFY_CHANNELS:
+                raise ValueError("通知渠道仅支持 ntfy 或 email")
+            cur["ntfy"]["notify_channel"] = channel
+
+            security = str(cur["ntfy"].get("mail_security") or "none").strip().lower()
+            if security not in _VALID_MAIL_SECURITIES:
+                raise ValueError("邮件加密模式仅支持 none、starttls 或 ssl")
+            cur["ntfy"]["mail_security"] = security
+
+            for mk, mlabel in (
+                ("mail_to", "通知接收邮箱"),
+                ("mail_relay_host", "邮件中继 / SMTP 地址"),
+                ("mail_from", "自定义发件人"),
+                ("mail_username", "SMTP 账号"),
+                ("mail_subject_prefix", "邮件主题前缀"),
+            ):
+                mval = str(cur["ntfy"].get(mk) or "")
+                if any(ch in mval for ch in ("\r", "\n", "\x00")):
+                    raise ValueError(f"{mlabel}不能包含换行符或空字符")
+
             for key, label in (("notify_topic", "推送话题"), ("cmd_topic", "指令监听话题")):
                 topic = str(cur["ntfy"].get(key) or "")
                 if topic and (any(ch.isspace() for ch in topic) or "/" in topic or ".." in topic):

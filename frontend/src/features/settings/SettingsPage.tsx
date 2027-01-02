@@ -1,11 +1,19 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { protocolApi } from '../../api/client';
-import type { HubSettings, ListenerStatus, PluginInfo, UserInfo } from '../../api/types';
+import type {
+  HubSettings,
+  ListenerStatus,
+  MailSecurity,
+  NotifyChannel,
+  PluginInfo,
+  UserInfo,
+} from '../../api/types';
 import {
   Button,
   Field,
   HeroBanner,
   KpiCard,
+  OptionGroup,
   Panel,
   PrefRow,
   Switch,
@@ -37,7 +45,8 @@ export function SettingsPage({
 }: SettingsPageProps) {
   const { toast } = useToast();
 
-  // ntfy & console settings
+  // ntfy & email & console settings
+  const [notifyChannel, setNotifyChannel] = useState<NotifyChannel>('ntfy');
   const [ntfyHost, setNtfyHost] = useState('');
   const [ntfyBase, setNtfyBase] = useState('');
   const [ntfyToken, setNtfyToken] = useState('');
@@ -45,6 +54,14 @@ export function SettingsPage({
   const [unifiedNotify, setUnifiedNotify] = useState(false);
   const [cronFailAlert, setCronFailAlert] = useState(true);
   const [consolePushNtfy, setConsolePushNtfy] = useState(false);
+  const [mailTo, setMailTo] = useState('');
+  const [mailRelayHost, setMailRelayHost] = useState('');
+  const [mailFrom, setMailFrom] = useState('');
+  const [mailSecurity, setMailSecurity] = useState<MailSecurity>('none');
+  const [mailUsername, setMailUsername] = useState('');
+  const [mailPassword, setMailPassword] = useState('');
+  const [mailSubjectPrefix, setMailSubjectPrefix] = useState('[PROTOCOL HUB]');
+  const [showAdvancedSmtp, setShowAdvancedSmtp] = useState(false);
   const [cmdEnabled, setCmdEnabled] = useState(false);
   const [cmdTopic, setCmdTopic] = useState('');
   const [cmdSecret, setCmdSecret] = useState('');
@@ -54,6 +71,7 @@ export function SettingsPage({
 
   const resetFromSettings = (s: HubSettings) => {
     const n = s.ntfy;
+    setNotifyChannel(n.notify_channel === 'email' ? 'email' : 'ntfy');
     setNtfyBase(n.base || '');
     setNtfyHost(n.host || '');
     setNtfyToken(n.token || '');
@@ -61,6 +79,15 @@ export function SettingsPage({
     setUnifiedNotify(Boolean(n.unified_notify));
     setCronFailAlert(n.cron_fail_alert !== false);
     setConsolePushNtfy(Boolean(s.ui?.console_push_ntfy));
+    setMailTo(n.mail_to || '');
+    setMailRelayHost(n.mail_relay_host || '');
+    setMailFrom(n.mail_from || '');
+    setMailSecurity(
+      n.mail_security === 'starttls' || n.mail_security === 'ssl' ? n.mail_security : 'none',
+    );
+    setMailUsername(n.mail_username || '');
+    setMailPassword(n.mail_password || '');
+    setMailSubjectPrefix(n.mail_subject_prefix ?? '[PROTOCOL HUB]');
     setCmdEnabled(Boolean(n.cmd_enabled));
     setCmdTopic(n.cmd_topic || '');
     setCmdSecret(n.cmd_secret || '');
@@ -81,6 +108,7 @@ export function SettingsPage({
     if (!settings) return false;
     const n = settings.ntfy;
     return (
+      notifyChannel !== (n.notify_channel === 'email' ? 'email' : 'ntfy') ||
       ntfyBase.trim() !== (n.base || '') ||
       ntfyHost.trim() !== (n.host || '') ||
       ntfyToken.trim() !== (n.token || '') ||
@@ -88,11 +116,38 @@ export function SettingsPage({
       unifiedNotify !== Boolean(n.unified_notify) ||
       cronFailAlert !== (n.cron_fail_alert !== false) ||
       consolePushNtfy !== Boolean(settings.ui?.console_push_ntfy) ||
+      mailTo.trim() !== (n.mail_to || '') ||
+      mailRelayHost.trim() !== (n.mail_relay_host || '') ||
+      mailFrom.trim() !== (n.mail_from || '') ||
+      mailSecurity !== (n.mail_security === 'starttls' || n.mail_security === 'ssl' ? n.mail_security : 'none') ||
+      mailUsername.trim() !== (n.mail_username || '') ||
+      mailPassword !== (n.mail_password || '') ||
+      mailSubjectPrefix.trim() !== (n.mail_subject_prefix ?? '[PROTOCOL HUB]') ||
       cmdEnabled !== Boolean(n.cmd_enabled) ||
       cmdTopic.trim() !== (n.cmd_topic || '') ||
       cmdSecret !== (n.cmd_secret || '')
     );
-  }, [settings, ntfyBase, ntfyHost, ntfyToken, notifyTopic, unifiedNotify, cronFailAlert, consolePushNtfy, cmdEnabled, cmdTopic, cmdSecret]);
+  }, [
+    settings,
+    notifyChannel,
+    ntfyBase,
+    ntfyHost,
+    ntfyToken,
+    notifyTopic,
+    unifiedNotify,
+    cronFailAlert,
+    consolePushNtfy,
+    mailTo,
+    mailRelayHost,
+    mailFrom,
+    mailSecurity,
+    mailUsername,
+    mailPassword,
+    mailSubjectPrefix,
+    cmdEnabled,
+    cmdTopic,
+    cmdSecret,
+  ]);
 
   // Notify parent of unsaved changes for tab-switch guard
   useEffect(() => {
@@ -143,12 +198,20 @@ export function SettingsPage({
     try {
       const payload: HubSettings = {
         ntfy: {
+          notify_channel: notifyChannel,
           base: ntfyBase.trim(),
           host: ntfyHost.trim(),
           token: ntfyToken.trim(),
           notify_topic: notifyTopic.trim(),
           unified_notify: unifiedNotify,
           cron_fail_alert: cronFailAlert,
+          mail_to: mailTo.trim(),
+          mail_relay_host: mailRelayHost.trim(),
+          mail_from: mailFrom.trim(),
+          mail_security: mailSecurity,
+          mail_username: mailUsername.trim(),
+          mail_password: mailPassword,
+          mail_subject_prefix: mailSubjectPrefix.trim(),
           cmd_enabled: cmdEnabled,
           cmd_topic: cmdTopic.trim(),
           cmd_secret: cmdSecret,
@@ -173,10 +236,18 @@ export function SettingsPage({
     try {
       const override = dirty
         ? {
+            notify_channel: notifyChannel,
             base: ntfyBase.trim(),
             host: ntfyHost.trim(),
             token: ntfyToken.trim(),
             notify_topic: notifyTopic.trim(),
+            mail_to: mailTo.trim(),
+            mail_relay_host: mailRelayHost.trim(),
+            mail_from: mailFrom.trim(),
+            mail_security: mailSecurity,
+            mail_username: mailUsername.trim(),
+            mail_password: mailPassword,
+            mail_subject_prefix: mailSubjectPrefix.trim(),
           }
         : undefined;
       const res = await protocolApi.testNtfy(override);
@@ -208,6 +279,21 @@ export function SettingsPage({
 
   const gTopic = notifyTopic.trim() || '未配置';
   const ntfyReady = Boolean((ntfyHost.trim() || ntfyBase.trim()) && notifyTopic.trim());
+  const mailRelayEnvConfigured = Boolean(settings?.ntfy?.mail_relay_env_configured);
+  const emailReady = Boolean(
+    mailTo.trim() && (mailRelayEnvConfigured || mailRelayHost.trim()),
+  );
+  const outboxReady = notifyChannel === 'email' ? emailReady : ntfyReady;
+  const outboxTag =
+    notifyChannel === 'email'
+      ? emailReady
+        ? 'EMAIL'
+        : 'UNCONFIGURED'
+      : ntfyReady
+        ? unifiedNotify
+          ? 'UNIFIED'
+          : 'SPLIT'
+        : 'UNCONFIGURED';
   const listenerState =
     listener?.state === 'connected'
       ? 'ONLINE'
@@ -234,9 +320,13 @@ export function SettingsPage({
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
         <KpiCard
           label="OUTBOX // 推送路由"
-          value={unifiedNotify ? 'UNIFIED' : 'SPLIT'}
+          value={notifyChannel === 'email' ? 'EMAIL' : unifiedNotify ? 'UNIFIED' : 'SPLIT'}
           tone="default"
-          sub={`全局话题 ${gTopic}`}
+          sub={
+            notifyChannel === 'email'
+              ? `邮件转发 ${mailTo.trim() || '未配置收件人'}`
+              : `全局话题 ${gTopic}`
+          }
         />
         <KpiCard
           label="LISTENER // 远程监听"
@@ -260,54 +350,173 @@ export function SettingsPage({
 
       <div className="flex flex-col gap-3">
         <div className="grid grid-cols-1 xl:grid-cols-2 items-start gap-4">
-        {/* 01 NTFY Push */}
+        {/* 01 Outbox Notification Channel */}
         <Panel
           idx="01"
-          title="NTFY // 通知推送设置"
-          tag={ntfyReady ? (unifiedNotify ? 'UNIFIED' : 'SPLIT') : 'UNCONFIGURED'}
-          tagTone={ntfyReady ? 'ok' : 'warn'}
+          title="NOTIFY // 通知推送设置"
+          tag={outboxTag}
+          tagTone={outboxReady ? 'ok' : 'warn'}
           bodyClassName="p-4 flex flex-col gap-3.5"
         >
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-            <Field
-              label="内网直连地址"
-              value={ntfyHost}
-              onChange={e => applyField(setNtfyHost, e.target.value)}
-              hint="同网络环境下优先使用的推送服务地址。"
-            />
-            <Field
-              label="公网备用地址"
-              optional
-              value={ntfyBase}
-              onChange={e => applyField(setNtfyBase, e.target.value)}
-              hint="内网不可达时使用的外部回退地址。"
-            />
-            <Field
-              label="推送目标话题"
-              value={notifyTopic}
-              onChange={e => applyField(setNotifyTopic, e.target.value)}
-              hint="未配置独立话题或开启全局统合时的目标主题名。"
-            />
-            <Field
-              label="访问鉴权令牌"
-              optional
-              passwordToggle
-              value={ntfyToken}
-              onChange={e => applyField(setNtfyToken, e.target.value)}
-              hint="服务端启用访问控制时填写。"
+          <div className="flex flex-col gap-1.5 pb-2 border-b border-[var(--border)]">
+            <span className="text-[12px] font-bold text-[var(--text-2)]">出站通知渠道</span>
+            <OptionGroup<NotifyChannel>
+              size="md"
+              value={notifyChannel}
+              onChange={v => applyField(setNotifyChannel, v)}
+              options={[
+                { value: 'ntfy', label: 'NTFY 推送' },
+                { value: 'email', label: '邮件转发' },
+              ]}
             />
           </div>
 
-          <PrefRow
-            title="全局话题统合"
-            desc={
-              <>
-                <div>开启：全部插件统一推送至默认话题。</div>
-                <div>关闭：按各插件独立或默认话题分流。</div>
-              </>
-            }
-            control={<Switch checked={unifiedNotify} onCheckedChange={v => applyField(setUnifiedNotify, v)} />}
-          />
+          {notifyChannel === 'ntfy' ? (
+            <>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                <Field
+                  label="内网直连地址"
+                  value={ntfyHost}
+                  onChange={e => applyField(setNtfyHost, e.target.value)}
+                  hint="同网络环境下优先使用的推送服务地址。"
+                />
+                <Field
+                  label="公网备用地址"
+                  optional
+                  value={ntfyBase}
+                  onChange={e => applyField(setNtfyBase, e.target.value)}
+                  hint="内网不可达时使用的外部回退地址。"
+                />
+                <Field
+                  label="推送目标话题"
+                  value={notifyTopic}
+                  onChange={e => applyField(setNotifyTopic, e.target.value)}
+                  hint="未配置独立话题或开启全局统合时的目标主题名。"
+                />
+                <Field
+                  label="访问鉴权令牌"
+                  optional
+                  passwordToggle
+                  value={ntfyToken}
+                  onChange={e => applyField(setNtfyToken, e.target.value)}
+                  hint="服务端启用访问控制时填写。"
+                />
+              </div>
+
+              <PrefRow
+                title="全局话题统合"
+                desc={
+                  <>
+                    <div>开启：全部插件统一推送至默认话题。</div>
+                    <div>关闭：按各插件独立或默认话题分流。</div>
+                  </>
+                }
+                control={
+                  <Switch
+                    checked={unifiedNotify}
+                    onCheckedChange={v => applyField(setUnifiedNotify, v)}
+                  />
+                }
+              />
+            </>
+          ) : (
+            <div className="flex flex-col gap-3.5">
+              {mailRelayEnvConfigured && (
+                <div className="flex items-center justify-between gap-2 px-3 py-2 border border-[rgba(0,255,162,0.45)] bg-[rgba(0,255,162,0.1)] text-[#00c982] dark:text-[#00ffa2]">
+                  <span className="ef-mono text-[11px] font-bold tracking-[0.03em]">
+                    RELAY READY // 已接入内网邮件中继
+                  </span>
+                </div>
+              )}
+
+              <div className={mailRelayEnvConfigured ? 'grid grid-cols-1 gap-3.5' : 'grid grid-cols-1 sm:grid-cols-2 gap-3.5'}>
+                <Field
+                  label="通知接收邮箱"
+                  placeholder="name@example.com"
+                  value={mailTo}
+                  onChange={e => applyField(setMailTo, e.target.value)}
+                  hint="支持逗号分隔多个收件地址；留空自定义发件人时将自动复用首地址。"
+                />
+                {!mailRelayEnvConfigured && (
+                  <Field
+                    label="中继 / SMTP 地址"
+                    placeholder="smtp.example.com:587"
+                    value={mailRelayHost}
+                    onChange={e => applyField(setMailRelayHost, e.target.value)}
+                    hint="格式 host 或 host:port；也可通过环境变量 MAIL_RELAY_HOST 注入。"
+                  />
+                )}
+              </div>
+
+              <div className="border border-[var(--border-strong)] bg-[var(--surface-2)]">
+                <button
+                  type="button"
+                  onClick={() => setShowAdvancedSmtp(v => !v)}
+                  className="w-full px-3 py-2 flex items-center justify-between text-left text-[12px] font-bold text-[var(--text-2)] hover:text-[var(--text)] cursor-pointer"
+                >
+                  <span>高级 SMTP 选项</span>
+                  <span className="ef-mono text-[11px]">{showAdvancedSmtp ? '▲ 收起' : '▼ 展开'}</span>
+                </button>
+                {showAdvancedSmtp && (
+                  <div className="p-3 pt-2 border-t border-[var(--border)] flex flex-col gap-3">
+                    {mailRelayEnvConfigured && (
+                      <Field
+                        label="中继地址覆盖"
+                        optional
+                        placeholder="留空使用环境变量 MAIL_RELAY_HOST"
+                        value={mailRelayHost}
+                        onChange={e => applyField(setMailRelayHost, e.target.value)}
+                      />
+                    )}
+
+                    <div className="flex flex-col gap-1.5">
+                      <span className="text-[12.5px] font-bold text-[var(--text)]">加密模式</span>
+                      <OptionGroup<MailSecurity>
+                        value={mailSecurity}
+                        onChange={v => applyField(setMailSecurity, v)}
+                        options={[
+                          { value: 'none', label: '不加密 (25)' },
+                          { value: 'starttls', label: 'STARTTLS (587)' },
+                          { value: 'ssl', label: 'SSL/TLS (465)' },
+                        ]}
+                      />
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <Field
+                        label="自定义发件人"
+                        optional
+                        placeholder="noreply@example.com"
+                        value={mailFrom}
+                        onChange={e => applyField(setMailFrom, e.target.value)}
+                        hint="留空回退 MAIL_FROM 环境变量或收件人首地址。"
+                      />
+                      <Field
+                        label="主题前缀"
+                        optional
+                        placeholder="[PROTOCOL HUB]"
+                        value={mailSubjectPrefix}
+                        onChange={e => applyField(setMailSubjectPrefix, e.target.value)}
+                      />
+                      <Field
+                        label="SMTP 账号"
+                        optional
+                        value={mailUsername}
+                        onChange={e => applyField(setMailUsername, e.target.value)}
+                      />
+                      <Field
+                        label="SMTP 密码"
+                        optional
+                        passwordToggle
+                        value={mailPassword}
+                        onChange={e => applyField(setMailPassword, e.target.value)}
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          )}
 
           <PrefRow
             title="任务异常告警"
