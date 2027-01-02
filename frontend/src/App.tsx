@@ -48,12 +48,6 @@ const NAV_ITEMS: NavItem[] = [
   { id: 'settings', idx: '04', cn: '系统设置', mobileCn: '设置', en: 'SETTINGS', crumb: '04 // 系统设置 SETTINGS' },
 ];
 
-const SYS_META = [
-  { label: 'ENGINE', value: 'PYTHON 3.12' },
-  { label: 'UI', value: 'REACT 19' },
-  { label: 'STREAM', value: 'NTFY' },
-];
-
 function ProtocolHubWorkspace({
   user,
   theme,
@@ -108,6 +102,27 @@ function ProtocolHubWorkspace({
   const [settings, setSettings] = useState<HubSettings | null>(null);
   const [listener, setListener] = useState<ListenerStatus | null>(null);
   const settingsReqSeq = useRef(0);
+
+  const sysMeta = useMemo(() => {
+    const n = settings?.ntfy;
+    let stream = 'NONE';
+    if (!n) {
+      stream = 'NTFY';
+    } else if (n.notify_channel === 'email') {
+      const mailOk = Boolean(
+        (n.mail_to || '').trim() && (n.mail_relay_env_configured || (n.mail_relay_host || '').trim()),
+      );
+      stream = mailOk ? 'EMAIL' : 'NONE';
+    } else {
+      const ntfyOk = Boolean(((n.host || '').trim() || (n.base || '').trim()) && (n.notify_topic || '').trim());
+      stream = ntfyOk ? 'NTFY' : 'NONE';
+    }
+    return [
+      { label: 'ENGINE', value: 'PYTHON 3.12' },
+      { label: 'UI', value: 'REACT 19' },
+      { label: 'STREAM', value: stream },
+    ];
+  }, [settings]);
 
   const [configPlugin, setConfigPlugin] = useState<PluginInfo | null>(null);
   const [actionState, setActionState] = useState<{ plugin: PluginInfo; actionId: string | null } | null>(null);
@@ -468,7 +483,7 @@ function ProtocolHubWorkspace({
   return (
     <AppShell
       brandTitle="PROTOCOL HUB"
-      brandVersion="V0.5.6"
+      brandVersion="V0.5.7"
       brandSub="ENDFIELD // TACTICAL AUTOMATION TERMINAL"
       navItems={visibleNavItems}
       activeTab={activeTab}
@@ -490,7 +505,7 @@ function ProtocolHubWorkspace({
           onLogout={onLogout}
         />
       }
-      sysMeta={SYS_META}
+      sysMeta={sysMeta}
       compactMain={activeTab === 'console'}
     >
       {activeTab === 'plugins' && (
